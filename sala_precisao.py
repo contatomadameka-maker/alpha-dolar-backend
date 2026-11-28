@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V2'  # V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V3'  # V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -32,16 +32,21 @@ WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
                        'wss://ws.derivws.com/websockets/v3?app_id=1089'] if u]
 BRT = timezone(timedelta(hours=-3))
 # pagamento medido pelo App ID da Alpha (28/11/2026): lucro de um acerto sobre $1
-PAGA = {'ou': 0.337, 'df': 0.053}
-CHANCE = {'ou': .7, 'df': .9}
+PAGA = {'ou': 0.337, 'df': 0.053, 'sd': 0.797}
+CHANCE = {'ou': .7, 'df': .9, 'sd': .5}
 TIPOS = {'ou': {'nome': 'Over / Under', 'lados': {'OVER 2': (lambda d: d > 2), 'UNDER 7': (lambda d: d < 7)},
                 'contra': {'OVER 2': (lambda d: d <= 2), 'UNDER 7': (lambda d: d >= 7)}, 'gtop': 3},
          # SALA-PRECISAO-V2: Differs — o dígito X saiu (confirma) vezes seguidas → "DIFERENTE DE X" no tick seguinte
          'df': {'nome': 'Differs', 'lados': {('DIFERENTE DE %d' % x): (lambda d, x=x: d != x) for x in range(10)},
-                'contra': {('DIFERENTE DE %d' % x): (lambda d, x=x: d == x) for x in range(10)}, 'gtop': 2}}
+                'contra': {('DIFERENTE DE %d' % x): (lambda d, x=x: d == x) for x in range(10)}, 'gtop': 2},
+         # SALA-PRECISAO-V3: Sobe / Desce — o preço caiu (confirma) ticks seguidos → SOBE no tick seguinte (e o contrário). Empate (= preço igual) perde.
+         'sd': {'nome': 'Sobe / Desce', 'campo': 'up', 'lados': {'SOBE': (lambda v: v == 1), 'DESCE': (lambda v: v == 0)},
+                'contra': {'SOBE': (lambda v: v == 0), 'DESCE': (lambda v: v == 1)}, 'gtop': 3}}
 CFG0 = {'ou': {'gmax': 2, 'confirma': 3, 'pausa': 300, 'mercados': MERC},
-        'df': {'gmax': 1, 'confirma': 3, 'pausa': 300, 'mercados': MERC}}
+        'df': {'gmax': 1, 'confirma': 3, 'pausa': 300, 'mercados': MERC},
+        'sd': {'gmax': 3, 'confirma': 4, 'pausa': 300, 'mercados': MERC}}
 TICKS = {s: deque(maxlen=60) for s in MERC}
+ULTQ = {}
 EST = {'pausa': False, 'ws': '', 'ticks': 0, 'con': 0}
 
 
@@ -104,7 +109,11 @@ class Fila(object):
         self.kv.jset(self.k + 'snap', s, ex=600)
 
     # ---------- motor ----------
-    def novo_tick(self, sym, ep, d):
+    def novo_tick(self, sym, ep, d, up=None):
+        if self.T.get('campo') == 'up':   # V3: Sobe/Desce olha a direção do preço
+            if up is None:
+                return
+            d = up
         c, st, agora = self.cfg(), self.st, time.time()
         if st['fase'] == 'pausa':
             if agora < st['ate']:
@@ -138,7 +147,7 @@ class Fila(object):
             return
         if st['fase'] == 'entrada':
             g, ok = st['passo'], self.T['lados'][st['lado']](d)
-            st['passos'].append({'g': g, 'ep': int(ep), 'd': d})
+            st['passos'].append({'g': g, 'ep': int(ep), 'd': ({1: '▲', 0: '▼', -1: '='}.get(d, d) if self.T.get('campo') == 'up' else d)})
             if ok or g >= c['gmax']:
                 self.fecha(ok, c)
             else:
@@ -249,13 +258,17 @@ class Sala(object):
                     if T and T[-1][0] >= ep:
                         continue
                     dec = int(t.get('pip_size') or 2)
-                    d = int(('%.*f' % (dec, float(t['quote'])))[-1])
+                    q = float(t['quote'])
+                    d = int(('%.*f' % (dec, q))[-1])
+                    q0 = ULTQ.get(sym)
+                    ULTQ[sym] = q
+                    up = None if q0 is None else (1 if q > q0 else 0 if q < q0 else -1)
                     T.append((ep, d))
                     EST['ticks'] += 1
                     for tipo, f in self.filas.items():
                         if self.ligada(tipo):
                             try:
-                                f.novo_tick(sym, ep, d)
+                                f.novo_tick(sym, ep, d, up)
                             except Exception as e:
                                 log('motor', tipo, e)
             except Exception as e:
