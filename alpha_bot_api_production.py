@@ -4086,6 +4086,13 @@ try:
 except Exception as _e_nvi:
     print('[Nuvem Visao] nao registrou:', _e_nvi)
 
+# SALA-PRECISAO-V1: Sala de Sinais Precisao (Over 2 / Under 7), separada da sala de Par/Impar
+try:
+    from sala_precisao import register_sala_precisao
+    register_sala_precisao(app)
+except Exception as _e_spr:
+    print('[Sala Precisao] nao registrou:', _e_spr)
+
 # NUVEM-CLIQUE2-V1: Alpha Clique 2.0 (AUTO na nuvem)
 try:
     from nuvem_clique2 import register_nuvem_clique2
