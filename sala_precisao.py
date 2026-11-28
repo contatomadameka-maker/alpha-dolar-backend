@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V1'
+VERSAO = 'SALA-PRECISAO-V2'  # V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -32,10 +32,15 @@ WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
                        'wss://ws.derivws.com/websockets/v3?app_id=1089'] if u]
 BRT = timezone(timedelta(hours=-3))
 # pagamento medido pelo App ID da Alpha (28/11/2026): lucro de um acerto sobre $1
-PAGA = {'ou': 0.337}
+PAGA = {'ou': 0.337, 'df': 0.053}
+CHANCE = {'ou': .7, 'df': .9}
 TIPOS = {'ou': {'nome': 'Over / Under', 'lados': {'OVER 2': (lambda d: d > 2), 'UNDER 7': (lambda d: d < 7)},
-                'contra': {'OVER 2': (lambda d: d <= 2), 'UNDER 7': (lambda d: d >= 7)}}}
-CFG0 = {'gmax': 2, 'confirma': 3, 'pausa': 300, 'mercados': MERC}
+                'contra': {'OVER 2': (lambda d: d <= 2), 'UNDER 7': (lambda d: d >= 7)}, 'gtop': 3},
+         # SALA-PRECISAO-V2: Differs — o dígito X saiu (confirma) vezes seguidas → "DIFERENTE DE X" no tick seguinte
+         'df': {'nome': 'Differs', 'lados': {('DIFERENTE DE %d' % x): (lambda d, x=x: d != x) for x in range(10)},
+                'contra': {('DIFERENTE DE %d' % x): (lambda d, x=x: d == x) for x in range(10)}, 'gtop': 2}}
+CFG0 = {'ou': {'gmax': 2, 'confirma': 3, 'pausa': 300, 'mercados': MERC},
+        'df': {'gmax': 1, 'confirma': 3, 'pausa': 300, 'mercados': MERC}}
 TICKS = {s: deque(maxlen=60) for s in MERC}
 EST = {'pausa': False, 'ws': '', 'ticks': 0, 'con': 0}
 
@@ -71,9 +76,9 @@ class Fila(object):
         self.hoje = None
 
     def cfg(self):
-        c = dict(CFG0)
+        c = dict(CFG0[self.tipo])
         c.update(self.kv.jget(self.k + 'cfg') or {})
-        c['gmax'] = max(0, min(3, int(c.get('gmax', 2))))
+        c['gmax'] = max(0, min(self.T.get('gtop', 3), int(c.get('gmax', 2))))
         c['confirma'] = max(2, min(6, int(c.get('confirma', 3))))
         c['pausa'] = max(30, min(3600, int(c.get('pausa', 300))))
         c['mercados'] = [s for s in (c.get('mercados') or MERC) if s in MERC] or MERC
@@ -326,7 +331,7 @@ def register_sala_precisao(app):
         if sala.ligada(tipo):
             sala.garante()
         return jsonify({'ok': True, 'versao': VERSAO, 'tipo': tipo, 'nome': TIPOS[tipo]['nome'], 'ligada': sala.ligada(tipo), 'cfg': f.cfg(),
-                        'paga': PAGA[tipo], 'snap': kv.jget(P + tipo + ':snap'), 'hoje': h,
+                        'paga': PAGA[tipo], 'chance': CHANCE[tipo], 'ligadas': {k: sala.ligada(k) for k in TIPOS}, 'snap': kv.jget(P + tipo + ':snap'), 'hoje': h,
                         'motor': bool(hb) and time.time() - float(hb) < 40, 'ws': EST['ws'], 'ticks': EST['ticks'], 'pid': os.getpid()})
 
     @app.route('/api/admin/sala-precisao/ligar', methods=['POST'])
@@ -413,7 +418,7 @@ def register_sala_precisao(app):
             h = kv.jget(P + tipo + ':dia:' + (hj - timedelta(days=i)).strftime('%Y-%m-%d')) or {}
             cic.extend(c for c in (h.get('ciclos') or []) if c.get('res') in ('win', 'loss'))
         cic.sort(key=lambda c: c['t'])
-        p = {'ou': .7}.get(tipo, .5)
+        p = CHANCE.get(tipo, .5)
 
         def novo():
             return {'sinais': 0, 'win': 0, 'loss': 0, 'sg': 0, 'entradas': 0, 'acertos': 0}
