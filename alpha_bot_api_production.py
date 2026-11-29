@@ -3034,6 +3034,11 @@ def get_admin_status():
     try:
         import os, resource
         mem_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+        for _p in ('/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory/memory.usage_in_bytes'):   # MEM-REAL-V1: a memoria do servidor inteiro (a que o Render conta), nao so o pico deste processo
+            try:
+                mem_mb = round(int(open(_p).read().strip()) / 1048576, 1); break
+            except Exception:
+                pass
     except:
         mem_mb = -1
     try:

@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V11'  # V11: saldo em unidades também COM +1 ciclo de recuperação (como o robô faz) · admin Par/Ímpar também · V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V12'  # V12: saldo com ciclo do Par/Ímpar guarda os dias passados prontos (menos memória) · V11: saldo em unidades também COM +1 ciclo de recuperação (como o robô faz) · admin Par/Ímpar também · V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -628,13 +628,22 @@ def register_sala_precisao(app):
         ds = [dia] if re.match(r'^\d{4}-\d{2}-\d{2}$', dia) else [(hj - timedelta(days=i)).strftime('%Y-%m-%d') for i in range(n)]
         sem = com = 0.0
         ns = 0
+        hj_s = hj.strftime('%Y-%m-%d')
         for d in ds:
-            h = kv.jget('sala_dig:dia:' + d) or {}
-            cc = h.get('ciclos') or []
-            gm = max([int(x.get('passo') or 0) for x in cc] + [3])
-            sem += sim_ciclo(cc, PAGA_PI, gm, 1)
-            com += sim_ciclo(cc, PAGA_PI, gm, 2)
-            ns += len(cc)
+            ck = P + 'cpi:' + d   # V12: dia passado já calculado fica guardado (antes 90 dias eram carregados inteiros a cada clique)
+            x = kv.jget(ck) if d != hj_s else None
+            if not x:
+                h = kv.jget('sala_dig:dia:' + d) or {}
+                cc = [{k: c.get(k) for k in ('t', 'res', 'passo', 'gmax')} for c in (h.get('ciclos') or [])]
+                h = None
+                gm = max([int(c.get('passo') or 0) for c in cc] + [3])
+                x = {'sem': sim_ciclo(cc, PAGA_PI, gm, 1), 'com': sim_ciclo(cc, PAGA_PI, gm, 2), 'n': len(cc)}
+                cc = None
+                if d != hj_s:
+                    kv.jset(ck, x, ex=86400 * 100)
+            sem += x['sem']
+            com += x['com']
+            ns += x['n']
         return jsonify({'ok': True, 'dias': ds, 'sinais': ns, 'paga': PAGA_PI, 'sem': round(sem, 2), 'com': round(com, 2)})
 
     @app.route('/api/admin/sala-precisao/historico', methods=['GET'])

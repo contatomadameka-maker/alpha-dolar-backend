@@ -18,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.8'   # V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.9'   # V2.9: estatística 'depois de N LOSS' e 'LOSS seguidos' leem só a sequência W/L (antes carregavam 30 dias inteiros na memória) · V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797, 'o3': 0.547, 'o4': 0.83}
@@ -487,45 +487,64 @@ class Nuvem(object):
             L.insert(0, rec)
             self.kv.jset(k, L[:3000], ex=86400 * 8)
 
-    def ciclos_fila(self, fila, dias=1):   # V2.8: sinais fechados da sala (mais novo primeiro)
-        out = []
-        for i in range(dias):
-            d = (datetime.now(BRT) - timedelta(days=i)).strftime('%Y-%m-%d')
-            h = None
-            if i == 0:
-                try:
-                    h = self.sala.filas[fila].dia()
-                except Exception:
-                    h = None
-            h = h or self.kv.jget(SP.P + fila + ':dia:' + d) or {}
-            out += [x for x in (h.get('ciclos') or []) if x.get('res') in ('win', 'loss')]
-        return out
+    def res_dia(self, fila, d):   # V2.9: só a sequência W/L de um dia (mais novo primeiro); dias passados ficam guardados prontos no Redis
+        hoje = datetime.now(BRT).strftime('%Y-%m-%d')
+        if d != hoje:
+            c = self.kv.get(P + 'rs:' + fila + ':' + d)
+            if c is not None:
+                return c
+        h = None
+        if d == hoje:
+            try:
+                h = self.sala.filas[fila].dia()
+            except Exception:
+                h = None
+        h = h or self.kv.jget(SP.P + fila + ':dia:' + d) or {}
+        r = ''.join('W' if x.get('res') == 'win' else 'L' for x in (h.get('ciclos') or []) if x.get('res') in ('win', 'loss'))
+        h = None
+        if d != hoje:
+            self.kv.set(P + 'rs:' + fila + ':' + d, r, ex=86400 * 40)
+        return r
 
-    def seq_loss(self, fila):   # V2.8: quantos LOSS seguidos a sala deu agora
+    def seq_loss(self, fila):   # V2.8: quantos LOSS seguidos a sala deu agora (V2.9: lê só a sequência W/L, com cache de 3 s)
+        c = getattr(self, '_sl', {}).get(fila)
+        if c and time.time() - c[0] < 3:
+            return c[1]
         n = 0
-        for x in self.ciclos_fila(fila, 2):
-            if x.get('res') != 'loss':
+        for i in range(2):
+            sq = self.res_dia(fila, (datetime.now(BRT) - timedelta(days=i)).strftime('%Y-%m-%d'))
+            k = len(sq) - len(sq.lstrip('L'))
+            n += k
+            if k < len(sq):
                 break
-            n += 1
+        if not hasattr(self, '_sl'):
+            self._sl = {}
+        self._sl[fila] = (time.time(), n)
         return n
 
     def depois_loss(self, fila):   # V2.8: depois de N LOSS seguidos da sala, o sinal seguinte ganhou quantas vezes (30 dias)
         c = getattr(self, '_dl', {}).get(fila)
         if c and time.time() - c[0] < 1800:
             return c[1]
-        sq = [x.get('res') for x in reversed(self.ciclos_fila(fila, 30))]
-        r = {}
-        for N in (0, 1, 2, 3):
-            tot = ok = 0
-            for i in range(N, len(sq)):
-                if all(sq[j] == 'loss' for j in range(i - N, i)):
-                    tot += 1
-                    ok += 1 if sq[i] == 'win' else 0
-            r[str(N)] = {'n': tot, 'win': ok, 'pct': round(ok * 100.0 / tot, 1) if tot else None}
-        if not hasattr(self, '_dl'):
-            self._dl = {}
-        self._dl[fila] = (time.time(), r)
-        return r
+        if not hasattr(self, '_dl_lock'):
+            self._dl_lock = threading.Lock()
+        with self._dl_lock:   # V2.9: um cálculo por vez (antes vários pedidos juntos carregavam 30 dias inteiros cada um)
+            c = getattr(self, '_dl', {}).get(fila)
+            if c and time.time() - c[0] < 1800:
+                return c[1]
+            sq = ''.join(self.res_dia(fila, (datetime.now(BRT) - timedelta(days=i)).strftime('%Y-%m-%d')) for i in range(30))[::-1]
+            r = {}
+            for N in (0, 1, 2, 3):
+                tot = ok = 0
+                for i in range(N, len(sq)):
+                    if N == 0 or sq[i - N:i] == 'L' * N:
+                        tot += 1
+                        ok += 1 if sq[i] == 'W' else 0
+                r[str(N)] = {'n': tot, 'win': ok, 'pct': round(ok * 100.0 / tot, 1) if tot else None}
+            if not hasattr(self, '_dl'):
+                self._dl = {}
+            self._dl[fila] = (time.time(), r)
+            return r
 
     def trabalhador(self, conta):
         t = self.trab.get(conta)
