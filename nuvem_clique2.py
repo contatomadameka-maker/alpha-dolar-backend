@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-CLIQUE2-V1.7'  # V1.7: confere o resultado mais rapido e o gale entra no tick seguinte possivel (NUVEM-CLIQUE2-RAPIDO-V1) · V1.6: opera a estrategia escolhida no catalogador (ficha + mercado + gatilho) · NUVEM-CLIQUE2-FIXA-V1 · V1.5: destrava o ligar quando ficou uma entrada antiga sem resultado ·  # V1.4: zerar com gale em andamento fica pendente e zera no fim da recuperação ·  # V1.3: cada pessoa escolhe os tipos de ficha ·  # V1.2: fichas Sobe/Desce de 1 tick + famílias ligadas pelo admin ·  # V1.1: zerar a sessão ·
+VERSAO = 'NUVEM-CLIQUE2-V1.8'  # V1.8: TICK A TICK — o resultado dos dígitos é lido no próprio tick (sem esperar a Deriv confirmar) e o gale entra sempre no tick seguinte; a Deriv confere o valor depois (NUVEM-CLIQUE2-TICK-V1) · V1.7: confere o resultado mais rapido e o gale entra no tick seguinte possivel (NUVEM-CLIQUE2-RAPIDO-V1) · V1.6: opera a estrategia escolhida no catalogador (ficha + mercado + gatilho) · NUVEM-CLIQUE2-FIXA-V1 · V1.5: destrava o ligar quando ficou uma entrada antiga sem resultado ·  # V1.4: zerar com gale em andamento fica pendente e zera no fim da recuperação ·  # V1.3: cada pessoa escolhe os tipos de ficha ·  # V1.2: fichas Sobe/Desce de 1 tick + famílias ligadas pelo admin ·  # V1.1: zerar a sessão ·
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
         '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
@@ -320,6 +320,8 @@ class NuvemClique2(object):
                         raise
                     except Exception:
                         pass
+                if u.get('vf') and not u.get('ab'):
+                    mudou = self.verifica(conta, c, u) or mudou   # TICK-V1
                 if u.get('ab'):
                     fim = self.confere(conta, c, u)
                     if fim:
@@ -333,7 +335,7 @@ class NuvemClique2(object):
                     u['t_upd'] = int(time.time())
                     self.salva(conta, u)
                 else:
-                    time.sleep(0.15)
+                    time.sleep(0.04 if u.get('ab') else 0.15)   # TICK-V1: com contrato aberto, olha o tick a cada 40 ms
                 if not self.ligado(conta):
                     break
             except PermissionError:
@@ -442,6 +444,7 @@ class NuvemClique2(object):
         if j.get('bar') is not None:
             prm['barrier'] = str(j['bar'])
         prm[c.symkey] = j['mk']
+        ep0 = (TICKS[j['mk']][-1][0] if TICKS.get(j['mk']) else 0)   # TICK-V1: último tick visto antes de comprar (reserva, se a Deriv não mandar a hora da compra)
         r = c.req({'buy': 1, 'price': st, 'parameters': prm}, 10)
         msg = ((r.get('error') or {}).get('message') or '')
         if r.get('error') and ('symbol' in msg.lower() or 'Properties not allowed' in msg or 'validation' in msg.lower()):
@@ -466,20 +469,82 @@ class NuvemClique2(object):
         except Exception:
             pass
         u['ult'] = j
-        u['ab'] = {'cid': b.get('contract_id'), 'st': float(b.get('buy_price') or st), 'j': j, 't': time.time(), 'nivel': g['nivel'], 'ciclo': g['ciclo'], 'passo': g['passo']}
+        try:   # TICK-V1: o tick que decide é o primeiro DEPOIS da compra
+            pt = int(b.get('purchase_time') or b.get('start_time') or 0)
+        except Exception:
+            pt = 0
+        u['ab'] = {'cid': b.get('contract_id'), 'st': float(b.get('buy_price') or st), 'j': j, 't': time.time(), 'nivel': g['nivel'], 'ciclo': g['ciclo'], 'passo': g['passo'],
+                   'pt': pt or ep0, 'po': float(b.get('payout') or 0)}
         u['fase'] = '🎰 entrou: %s · %s $%.2f%s' % (j['c'], j['m'], u['ab']['st'], (' · CICLO %d' % g['ciclo'] if int(u.get('C') or 1) > 1 and g['passo'] else '') + (' · GALE %d' % g['nivel'] if g['nivel'] else ''))
+
+    def tick_de(self, ab):
+        """TICK-V1: o dígito do tick que decide o contrato (o primeiro depois da compra), se já chegou"""
+        j = ab['j']
+        if j.get('ct') not in ('DIGITOVER', 'DIGITUNDER', 'DIGITEVEN', 'DIGITODD') or not ab.get('pt') or not ab.get('po'):
+            return None
+        for x in list(TICKS.get(j['mk']) or ()):
+            if x[0] > int(ab['pt']):
+                return x
+        return None
+
+    def verifica(self, conta, c, u):
+        """TICK-V1: confere com a Deriv o valor dos contratos que já foram resolvidos pelo tick (e corrige se der diferente)"""
+        V = u.get('vf') or []
+        if not V:
+            return False
+        mudou, fica = False, []
+        for v in V:
+            if time.time() - float(v.get('ult') or 0) < 1.0:
+                fica.append(v)
+                continue
+            v['ult'] = time.time()
+            try:
+                q = c.req({'proposal_open_contract': 1, 'contract_id': v['cid']}, 5).get('proposal_open_contract') or {}
+            except PermissionError:
+                raise
+            except Exception:
+                q = {}
+            if not (q.get('is_sold') or q.get('status') in ('won', 'lost', 'sold')):
+                if time.time() - float(v['t']) < 180:
+                    fica.append(v)
+                else:
+                    _extrato(conta, u.get('tipo'), v['cid'], v['mk'], v['st'], v['pl'], v['tp'])
+                continue
+            pl = r2(float(q.get('profit') or 0))
+            if abs(pl - float(v['pl'])) > 0.005:
+                s = u.setdefault('sess', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0})
+                dif = r2(pl - float(v['pl']))
+                s['pl'] = r2(s['pl'] + dif)
+                if (pl > 0) != (float(v['pl']) > 0):
+                    s['w' if pl > 0 else 'l'] += 1
+                    s['l' if pl > 0 else 'w'] = max(0, s['l' if pl > 0 else 'w'] - 1)
+                    self.op_log(conta, {'t': int(time.time()), 'aviso': '⚠ A Deriv deu %s no contrato %s (o tick indicava %s): a sessão foi corrigida (%s)' % ('WIN' if pl > 0 else 'LOSS', v['cid'], 'WIN' if float(v['pl']) > 0 else 'LOSS', f2(dif))})
+                self.dia(conta, dif)
+                mudou = True
+            _extrato(conta, u.get('tipo'), v['cid'], v['mk'], v['st'], pl, v['tp'])
+        u['vf'] = fica
+        return mudou
 
     def confere(self, conta, c, u):
         ab = u['ab']
-        if time.time() - float(ab['t']) < 0.5 or time.time() - float(ab.get('ult') or 0) < 0.3:   # NUVEM-CLIQUE2-RAPIDO-V1: antes 1,8 s / 0,8 s
-            return None
-        ab['ult'] = time.time()
-        try:
-            q = c.req({'proposal_open_contract': 1, 'contract_id': ab['cid']}, 5).get('proposal_open_contract') or {}
-        except PermissionError:
-            raise
-        except Exception:
-            q = {}
+        x = self.tick_de(ab)   # TICK-V1: resultado pelo próprio tick → o gale vai no tick seguinte, sempre
+        if x is not None:
+            j = ab['j']
+            won = ok(j['ct'], j['bar'], x[1], x[2] if len(x) > 2 else None)
+            plp = r2(float(ab['po']) - float(ab['st'])) if won else -r2(float(ab['st']))
+            q = {'is_sold': 1, 'profit': plp, '_tick': x}
+        else:
+            if time.time() - float(ab['t']) < 0.5 or time.time() - float(ab.get('ult') or 0) < 0.3:   # NUVEM-CLIQUE2-RAPIDO-V1: antes 1,8 s / 0,8 s
+                return None
+            ab['ult'] = time.time()
+            if self.tick_de(dict(ab, pt=ab.get('pt'))) is None and ab.get('pt') and ab.get('po') and ab['j'].get('ct', '').startswith('DIGIT') and time.time() - float(ab['t']) < 6:
+                return None   # TICK-V1: dígito: espera o tick (no máx. 6 s; depois pergunta à Deriv)
+            try:
+                q = c.req({'proposal_open_contract': 1, 'contract_id': ab['cid']}, 5).get('proposal_open_contract') or {}
+            except PermissionError:
+                raise
+            except Exception:
+                q = {}
         if not (q.get('is_sold') or q.get('status') in ('won', 'lost', 'sold')):
             if time.time() - float(ab['t']) > 120:
                 u.pop('ab', None)
@@ -501,7 +566,7 @@ class NuvemClique2(object):
         self.dia(conta, pl)
         dg = None
         try:
-            dg = int(str(q.get('exit_tick_display_value') or q.get('exit_tick') or '')[-1])
+            dg = q['_tick'][1] if q.get('_tick') else int(str(q.get('exit_tick_display_value') or q.get('exit_tick') or '')[-1])
             if j.get('ct') in ('CALL', 'PUT'):
                 dg = '▲' if (pl > 0) == (j['ct'] == 'CALL') else '▼'
         except Exception:
@@ -509,7 +574,11 @@ class NuvemClique2(object):
         C = max(1, int(u.get('C') or 1))
         self.op_log(conta, {'t': int(time.time()), 'mk': j['mk'], 'nome': j['m'], 'c': j['c'], 'tipo': j['c'], 'st': ab['st'], 'pl': pl, 'g': ab.get('nivel') or 0,
                             'cic': ab.get('ciclo') if C > 1 and ab.get('passo') else 0, 'd': dg, 'cid': ab['cid']})
-        _extrato(conta, u.get('tipo'), ab['cid'], j['mk'], ab['st'], pl, j['c'] + (' G%d' % ab['nivel'] if ab.get('nivel') else ''))
+        if q.get('_tick'):   # TICK-V1: o Extrato recebe o valor que a Deriv confirmar
+            u.setdefault('vf', []).append({'cid': ab['cid'], 'pl': pl, 'st': ab['st'], 'mk': j['mk'], 'tp': j['c'] + (' G%d' % ab['nivel'] if ab.get('nivel') else ''), 't': time.time()})
+            u['vf'] = u['vf'][-20:]
+        else:
+            _extrato(conta, u.get('tipo'), ab['cid'], j['mk'], ab['st'], pl, j['c'] + (' G%d' % ab['nivel'] if ab.get('nivel') else ''))
         W, L, tv, E = float(u.get('W') or 0), float(u.get('L') or 0), int(u.get('tv') or 0), float(u['E'])
         if tv and W > 0 and not u.get('travaOn') and s['pl'] >= max(W * tv / 100.0, E):
             u['travaOn'] = True
