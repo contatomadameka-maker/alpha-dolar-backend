@@ -1922,7 +1922,38 @@ def _diag_mem():
         'globais_grandes': sorted(grandes, key=lambda x: -x[2])[:20],
         'arquivos_tmp': sorted(tmp, key=lambda x: -x[1])[:10],
         'modulos': len(sys.modules),
+        'processos': _diag_procs(), 'memoria_detalhe_mb': _diag_stat(),   # DIAG-MEM-V2
     })
+
+
+def _diag_procs():   # DIAG-MEM-V2: todos os processos do servidor e quanto cada um usa
+    import os
+    out = []
+    for p in os.listdir('/proc'):
+        if not p.isdigit():
+            continue
+        try:
+            st = {l.split(':')[0]: l.split(':', 1)[1].strip() for l in open('/proc/%s/status' % p)}
+            cmd = open('/proc/%s/cmdline' % p, 'rb').read().replace(b'\0', b' ').decode('utf-8', 'ignore').strip()
+            out.append({'pid': int(p), 'ppid': int(st.get('PPid', '0')), 'nome': st.get('Name'), 'rss_mb': round(int((st.get('VmRSS') or '0 kB').split()[0]) / 1024.0, 1),
+                        'threads': int(st.get('Threads', '0')), 'cmd': cmd[:140]})
+        except Exception:
+            pass
+    return sorted(out, key=lambda x: -x['rss_mb'])[:15]
+
+
+def _diag_stat():
+    r = {}
+    for f in ('/sys/fs/cgroup/memory.stat', '/sys/fs/cgroup/memory/memory.stat'):
+        try:
+            for l in open(f):
+                k, v = l.split()[:2]
+                if k in ('anon', 'file', 'shmem', 'kernel', 'kernel_stack', 'slab', 'sock', 'active_file', 'inactive_file', 'rss', 'cache', 'total_rss', 'total_cache', 'total_shmem'):
+                    r[k] = round(int(v) / 1048576, 1)
+            break
+        except Exception:
+            pass
+    return r
 
 
 @app.route('/api/ia/analytics', methods=['GET'])
