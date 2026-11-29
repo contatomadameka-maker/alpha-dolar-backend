@@ -21,7 +21,7 @@ Rotas:
 """
 import os, re, sys, json, time, base64, hashlib, threading, queue
 
-VERSAO = 'PUSH-ALPHA-V1.5'  # V1.5: valores em dólar e logo em seguida em real (cotação do dia) ·  # V1.4: envio em paralelo (um aparelho lento não atrasa os outros), conexão reaproveitada, Urgency high sempre, recibo de chegada (mede o atraso de cada aparelho) ·  # V1.3: aviso da operação mostra o valor da entrada e o gale ·  # V1.2: placar da sessão atualizado (lê a sessão viva do robô) ·  # V1.1: registro dos últimos avisos por aparelho, teste com atraso (app fechado), diagnóstico no Testar
+VERSAO = 'PUSH-ALPHA-V1.6'  # V1.6: Sala Precisao (sinais, resultados e o robo) · V1.5: valores em dólar e logo em seguida em real (cotação do dia) ·  # V1.4: envio em paralelo (um aparelho lento não atrasa os outros), conexão reaproveitada, Urgency high sempre, recibo de chegada (mede o atraso de cada aparelho) ·  # V1.3: aviso da operação mostra o valor da entrada e o gale ·  # V1.2: placar da sessão atualizado (lê a sessão viva do robô) ·  # V1.1: registro dos últimos avisos por aparelho, teste com atraso (app fechado), diagnóstico no Testar
 K_SUBS, K_VAPID = 'push:subs', 'push:vapid'
 CONTATO = os.environ.get('VAPID_SUB', 'mailto:suporte@alphadolar.online')
 # módulo, classe, id, nome, página
@@ -34,6 +34,7 @@ ROBOS = [
     ('nuvem_pulso', 'NuvemPulso', 'pulso', 'Alpha Pulso', '/bot-pulso.html'),
     ('nuvem_auto', 'NuvemAuto', 'auto', 'Alpha Automação', '/bot-automacao.html'),
     ('nuvem_digitos', 'Nuvem', 'digitos', 'Alpha Sinais VIP (robô)', '/bot-sinais-vip.html'),
+    ('nuvem_precisao', 'Nuvem', 'precisao', 'Alpha Sinais Precisão (robô)', '/sala-precisao-amostra.html'),   # PUSH-PRECISAO-V1
 ]
 SALA_URL = '/bot-sinais-vip.html'
 EST = {'env': 0, 'ok': 0, 'erro': 0, 'apagadas': 0, 'ult_erro': '', 'ganchos': []}
@@ -469,8 +470,53 @@ def _gancho_sala(cls):
     return True
 
 
+PREC_URL, _PREC_LADO = '/sala-precisao-amostra.html', {}
+
+
+def _aviso_precisao(ev):   # PUSH-PRECISAO-V1: sinais e resultados da Sala Precisao (quem marcou no sino)
+    try:
+        SP = sys.modules.get('sala_precisao') or sys.modules.get('backend.sala_precisao')
+        tp = ev.get('tipo')
+        nomef = SP.TIPOS[tp]['nome'] if SP and tp in SP.TIPOS else str(tp)
+        mk = SP.NOME.get(ev.get('sym'), ev.get('sym')) if SP else ev.get('sym')
+        k, g = str(ev.get('k') or ''), int(ev.get('g') or 0)
+        if ev.get('ev') == 'entra':
+            if ev.get('lado'):
+                _PREC_LADO[k] = ev['lado']
+                if len(_PREC_LADO) > 300:
+                    for z in list(_PREC_LADO)[:100]:
+                        _PREC_LADO.pop(z, None)
+            if g:
+                return
+            gm = int(ev.get('gmax') or 0)
+            tit, corpo, top, tag = '🎯 Sinal Precisão · %s' % nomef, 'Entrar %s · %s · %s' % (ev.get('lado') or '', mk, ('até G%d' % gm) if gm else 'sem gale'), 'prec', 'prec-' + str(tp)
+        elif ev.get('ev') == 'res' and ev.get('fim'):
+            ok = bool(ev.get('ok'))
+            tit = '%s · Precisão %s' % ('✅ WIN' if ok else '❌ LOSS', nomef)
+            corpo, top, tag = ' · '.join(x for x in [_PREC_LADO.pop(k, ''), mk, ('no G%d' % g) if g else 'sem gale'] if x), 'prec_res', 'precr-' + str(tp)
+        else:
+            return
+        alvos = [d for d in todas() if (d.get('top') or {}).get(top)]
+        if not alvos or not _uma_vez('prec|%s|%s|%s' % (top, k, g)):
+            return
+        es = None
+        try:
+            from sala_digitos import _es
+            es = (_es(tit), _es(corpo))
+        except Exception:
+            pass
+        enfileira(alvos, tit, corpo, PREC_URL, tag, ttl=60 if top == 'prec' else 600, urg='high', es=es)
+    except Exception as e:
+        log('aviso precisao:', e)
+
+
 def instala_ganchos():
     feitos = []
+    for mn in ('sala_precisao', 'backend.sala_precisao'):   # PUSH-PRECISAO-V1
+        m = sys.modules.get(mn)
+        if m is not None and isinstance(getattr(m, 'HOOKS', None), list) and _aviso_precisao not in m.HOOKS:
+            m.HOOKS.append(_aviso_precisao)
+            feitos.append('precisao-sala')
     for (mod, cn, rid, nome, url) in ROBOS:
         for mn in (mod, 'backend.' + mod):
             m = sys.modules.get(mn)
@@ -512,6 +558,7 @@ def register_push(app):
         t = d.get('top') or {}
         ids = set(r[2] for r in ROBOS)
         top = {'sala': bool(t.get('sala')), 'sala_res': bool(t.get('sala_res')), 'fim': bool(t.get('fim', True)),
+               'prec': bool(t.get('prec')), 'prec_res': bool(t.get('prec_res')),   # PUSH-PRECISAO-V1
                'res': [x for x in (t.get('res') or []) if x in ids][:20]}
         contas = []
         tok = str(d.get('token') or '').strip()
