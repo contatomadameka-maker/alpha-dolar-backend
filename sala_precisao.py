@@ -14,7 +14,7 @@ Rotas: GET /api/admin/sala-precisao/status · POST ligar|desligar|config · GET 
        GET /api/sala-precisao/agora (público: o sinal da vez, para o robô e a página)
 Admin: cabeçalho X-Admin-Token (ou ?senha=) = ADMIN_SENHA.
 """
-import os, json, time, math, uuid, threading, atexit, queue
+import os, re, json, time, math, uuid, threading, atexit, queue
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V10'  # V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V11'  # V11: saldo em unidades também COM +1 ciclo de recuperação (como o robô faz) · admin Par/Ímpar também · V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -33,6 +33,7 @@ WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
 BRT = timezone(timedelta(hours=-3))
 # pagamento medido pelo App ID da Alpha (28/11/2026): lucro de um acerto sobre $1
 PAGA = {'ou': 0.337, 'df': 0.053, 'sd': 0.797, 'o3': 0.547, 'o4': 0.83}
+PAGA_PI = 0.83   # V11: Par/Ímpar, pagamento medido no App ID (o rodapé antigo usava 95%)
 CHANCE = {'ou': .7, 'df': .9, 'sd': .5, 'o3': .6, 'o4': .5}
 TIPOS = {'ou': {'nome': 'Over / Under', 'lados': {'OVER 2': (lambda d: d > 2), 'UNDER 7': (lambda d: d < 7)},
                 'contra': {'OVER 2': (lambda d: d <= 2), 'UNDER 7': (lambda d: d >= 7)}, 'gtop': 3},
@@ -66,6 +67,30 @@ def log(*a):
 
 def hoje_str():
     return datetime.now(BRT).strftime('%Y-%m-%d')
+
+
+def sim_ciclo(ciclos, r, gmax0=2, C=2):
+    """V11: saldo em unidades ($1) de quem segue a sala com gales + ciclos de recuperação (o ciclo perdido é recuperado no sinal seguinte,
+    com a mesma conta do robô: entrada = (perda + 1×paga) / paga). C=1 = sem ciclo."""
+    tot, perda, cic = 0.0, 0.0, 0
+    for c in sorted([x for x in (ciclos or []) if x.get('res') in ('win', 'loss')], key=lambda x: x.get('t') or 0):
+        gm = int(c.get('gmax') if c.get('gmax') is not None else gmax0)
+        p = int(c.get('passo') or 0)
+        st, acc = [], perda
+        for i in range(gm + 1):
+            s = 1.0 if (i == 0 and acc <= 0) else math.ceil((acc + r) / r * 100 - 1e-6) / 100.0
+            st.append(s)
+            acc += s
+        if c['res'] == 'win':
+            tot += st[min(p, gm)] * r - sum(st[:min(p, gm)])
+            perda, cic = 0.0, 0
+        else:
+            tot -= sum(st)
+            cic += 1
+            perda = acc if cic < C else 0.0   # recupera no próximo sinal (ou desiste depois do último ciclo)
+            if cic >= C:
+                cic = 0
+    return round(tot, 3)
 
 
 def escada(gmax, r):
@@ -515,12 +540,17 @@ def register_sala_precisao(app):
 
     def resumo(tipo, d):
         r = kv.jget(P + tipo + ':res:' + d)
+        if r and r.get('un2') is None:   # V11: saldo com +1 ciclo de recuperação
+            h0 = kv.jget(P + tipo + ':dia:' + d) or {}
+            r['un2'] = sim_ciclo(h0.get('ciclos'), PAGA[tipo], CFG0[tipo]['gmax'])
+            if d != hoje_str():
+                kv.jset(P + tipo + ':res:' + d, r, ex=86400 * 400)
         if not r:
             h = kv.jget(P + tipo + ':dia:' + d)
             if h:
                 t = h['win'] + h['loss']
                 r = {'win': h['win'], 'loss': h['loss'], 'abort': h.get('abort', 0), 'gale': h.get('gale', [0, 0, 0, 0]), 'un': h.get('un', 0),
-                     'pct': round(h['win'] * 100.0 / t, 1) if t else 0.0}
+                     'un2': sim_ciclo(h.get('ciclos'), PAGA[tipo], CFG0[tipo]['gmax']), 'pct': round(h['win'] * 100.0 / t, 1) if t else 0.0}
         if r:
             r['dia'] = d
         return r
@@ -534,6 +564,7 @@ def register_sala_precisao(app):
         h = kv.jget(P + tipo + ':dia:' + hoje_str()) or {'win': 0, 'loss': 0, 'abort': 0, 'gale': [0, 0, 0, 0], 'un': 0.0, 'ciclos': []}
         t = h['win'] + h['loss']
         h['pct'] = round(h['win'] * 100.0 / t, 1) if t else 0.0
+        h['un2'] = sim_ciclo(h.get('ciclos'), PAGA[tipo], f.cfg()['gmax'])   # V11
         hb = kv.get(P + 'hb')
         if sala.ligada(tipo):
             sala.garante()
@@ -584,6 +615,28 @@ def register_sala_precisao(app):
         kv.jset(P + tipo + ':cfg', c)
         return jsonify({'ok': True, 'cfg': sala.filas[tipo].cfg()})
 
+    @app.route('/api/admin/sala-precisao/ciclo-pi', methods=['GET'])
+    def _spr_ciclo_pi():   # V11: sala de Par/Ímpar — saldo em unidades com o pagamento real (83%), sem e com +1 ciclo de recuperação
+        if not ok_admin():
+            return negado()
+        try:
+            n = max(1, min(90, int(request.args.get('dias', 1))))
+        except Exception:
+            n = 1
+        dia = (request.args.get('dia') or '').strip()
+        hj = datetime.now(BRT).date()
+        ds = [dia] if re.match(r'^\d{4}-\d{2}-\d{2}$', dia) else [(hj - timedelta(days=i)).strftime('%Y-%m-%d') for i in range(n)]
+        sem = com = 0.0
+        ns = 0
+        for d in ds:
+            h = kv.jget('sala_dig:dia:' + d) or {}
+            cc = h.get('ciclos') or []
+            gm = max([int(x.get('passo') or 0) for x in cc] + [3])
+            sem += sim_ciclo(cc, PAGA_PI, gm, 1)
+            com += sim_ciclo(cc, PAGA_PI, gm, 2)
+            ns += len(cc)
+        return jsonify({'ok': True, 'dias': ds, 'sinais': ns, 'paga': PAGA_PI, 'sem': round(sem, 2), 'com': round(com, 2)})
+
     @app.route('/api/admin/sala-precisao/historico', methods=['GET'])
     def _spr_hist():
         if not ok_admin():
@@ -594,13 +647,14 @@ def register_sala_precisao(app):
             h = kv.jget(P + tipo + ':dia:' + dia) or {'win': 0, 'loss': 0, 'abort': 0, 'gale': [0, 0, 0, 0], 'un': 0.0, 'ciclos': []}
             t = h['win'] + h['loss']
             h['pct'] = round(h['win'] * 100.0 / t, 1) if t else 0.0
+            h['un2'] = sim_ciclo(h.get('ciclos'), PAGA[tipo], CFG0[tipo]['gmax'])   # V11
             return jsonify({'ok': True, 'dia': dia, 'hoje': h})
         try:
             n = max(1, min(365, int(request.args.get('dias', 7))))
         except Exception:
             n = 7
         hj = datetime.now(BRT).date()
-        dias, tot = [], {'win': 0, 'loss': 0, 'abort': 0, 'gale': [0, 0, 0, 0], 'un': 0.0}
+        dias, tot = [], {'win': 0, 'loss': 0, 'abort': 0, 'gale': [0, 0, 0, 0], 'un': 0.0, 'un2': 0.0}
         for i in range(n):
             r = resumo(tipo, (hj - timedelta(days=i)).strftime('%Y-%m-%d'))
             if not r:
@@ -610,6 +664,7 @@ def register_sala_precisao(app):
                 tot[k] += r.get(k, 0)
             tot['gale'] = [a + b for a, b in zip(tot['gale'], (r.get('gale') or [0, 0, 0, 0]) + [0] * 4)]
             tot['un'] = round(tot['un'] + float(r.get('un') or 0), 3)
+            tot['un2'] = round(tot['un2'] + float(r.get('un2') or 0), 3)
         t = tot['win'] + tot['loss']
         tot['pct'] = round(tot['win'] * 100.0 / t, 1) if t else 0.0
         return jsonify({'ok': True, 'dias': dias, 'total': tot, 'n': n})
