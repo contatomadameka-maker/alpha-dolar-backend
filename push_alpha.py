@@ -21,7 +21,7 @@ Rotas:
 """
 import os, re, sys, json, time, base64, hashlib, threading, queue
 
-VERSAO = 'PUSH-ALPHA-V1.6'  # V1.6: Sala Precisao (sinais, resultados e o robo) · V1.5: valores em dólar e logo em seguida em real (cotação do dia) ·  # V1.4: envio em paralelo (um aparelho lento não atrasa os outros), conexão reaproveitada, Urgency high sempre, recibo de chegada (mede o atraso de cada aparelho) ·  # V1.3: aviso da operação mostra o valor da entrada e o gale ·  # V1.2: placar da sessão atualizado (lê a sessão viva do robô) ·  # V1.1: registro dos últimos avisos por aparelho, teste com atraso (app fechado), diagnóstico no Testar
+VERSAO = 'PUSH-ALPHA-V1.7'  # V1.7: nome do robô na 1ª linha (título: WIN/LOSS · valor · Alpha Dolar) · V1.6: Sala Precisao (sinais, resultados e o robo) · V1.5: valores em dólar e logo em seguida em real (cotação do dia) ·  # V1.4: envio em paralelo (um aparelho lento não atrasa os outros), conexão reaproveitada, Urgency high sempre, recibo de chegada (mede o atraso de cada aparelho) ·  # V1.3: aviso da operação mostra o valor da entrada e o gale ·  # V1.2: placar da sessão atualizado (lê a sessão viva do robô) ·  # V1.1: registro dos últimos avisos por aparelho, teste com atraso (app fechado), diagnóstico no Testar
 K_SUBS, K_VAPID = 'push:subs', 'push:vapid'
 CONTATO = os.environ.get('VAPID_SUB', 'mailto:suporte@alphadolar.online')
 # módulo, classe, id, nome, página
@@ -358,6 +358,17 @@ def _f2(v):
         return ''
 
 
+_FL_PREC = {'ou': 'Over / Under', 'df': 'Differs', 'sd': 'Sobe / Desce'}
+
+
+def _nome_robo(nome, rid, conta):   # PUSH-NOMES-V1: nome do robô na 1ª linha do aviso (Sala Precisão: + a sala)
+    n = str(nome).replace(' (robô)', '')
+    c = str(conta or '')
+    if rid == 'precisao' and ':' in c and c.split(':')[1] in _FL_PREC:
+        n += ' · ' + _FL_PREC[c.split(':')[1]]
+    return '🤖 ' + n
+
+
 def _gancho_robo(cls, rid, nome, url):
     if getattr(cls, '_push_ok', False):
         return False
@@ -369,11 +380,11 @@ def _gancho_robo(cls, rid, nome, url):
             conta, motivo = a[0], (k.get('motivo') or a[-1])
             m = str(motivo)
             if 'META' in m.upper() or m.startswith('🎯'):
-                tit = '🎯 %s · meta batida' % nome
+                tit = '🎯 META BATIDA · Alpha Dolar'
             elif 'MANUAL' in m.upper():
-                tit = '📊 %s · resultado' % nome
+                tit = '📊 RESULTADO · Alpha Dolar'
             else:
-                tit = '⛔ %s parou' % nome
+                tit = '⛔ ROBÔ PAROU · Alpha Dolar'
             try:   # V1.5: o valor em real do resultado citado no motivo (o último $ do texto)
                 import re as _re
                 vs = _re.findall(r'([+\-−]?)\$\s?(\d+(?:[.,]\d+)?)', m)
@@ -385,7 +396,7 @@ def _gancho_robo(cls, rid, nome, url):
                     m = m + (_rs(v).replace(' (', '\n').rstrip(')') if _rs(v) else '')
             except Exception:
                 pass
-            avisar_conta(conta, 'fim', rid, tit, m, url, 'fim-%s' % rid, chave='fim|%s|%s|%s' % (rid, conta, m))
+            avisar_conta(conta, 'fim', rid, tit, _nome_robo(nome, rid, conta) + '\n' + m, url, 'fim-%s' % rid, chave='fim|%s|%s|%s' % (rid, conta, m))
         except Exception as e:
             log('gancho para %s:' % rid, e)
         return r
@@ -427,7 +438,7 @@ def _gancho_robo(cls, rid, nome, url):
                     pass
                 tit = ('✅ WIN %s' if ok else '❌ LOSS %s') % (_f2(pl) + _rs(pl))
                 chave = 'res|%s|%s|%s|%s' % (rid, conta, reg.get('cid') or reg.get('t'), pl)
-                avisar_conta(conta, 'res', rid, tit + ' · ' + nome, (oque + tot).strip(), url, 'res-%s' % rid, chave=chave, seg=300)
+                avisar_conta(conta, 'res', rid, tit + ' · Alpha Dolar', _nome_robo(nome, rid, conta) + '\n' + (oque + tot).strip(), url, 'res-%s' % rid, chave=chave, seg=300)
         except Exception as e:
             log('gancho op_log %s:' % rid, e)
         return r
