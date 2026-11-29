@@ -3034,9 +3034,17 @@ def get_admin_status():
     try:
         import os, resource
         mem_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
-        for _p in ('/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory/memory.usage_in_bytes'):   # MEM-REAL-V1: a memoria do servidor inteiro (a que o Render conta), nao so o pico deste processo
+        for _p, _st in (('/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory.stat'), ('/sys/fs/cgroup/memory/memory.usage_in_bytes', '/sys/fs/cgroup/memory/memory.stat')):   # MEM-REAL-V2: memoria em uso de verdade (tira o cache de arquivos que o sistema libera sozinho)
             try:
-                mem_mb = round(int(open(_p).read().strip()) / 1048576, 1); break
+                _u = int(open(_p).read().strip())
+                try:
+                    for _l in open(_st):
+                        _k = _l.split()
+                        if _k and _k[0] in ('inactive_file', 'total_inactive_file'):
+                            _u -= int(_k[1]); break
+                except Exception:
+                    pass
+                mem_mb = round(max(_u, 0) / 1048576, 1); break
             except Exception:
                 pass
     except:
