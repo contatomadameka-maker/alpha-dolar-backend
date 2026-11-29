@@ -18,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.1'   # V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.2'   # V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797}
@@ -174,10 +174,10 @@ class Trabalhador(object):
             q = r.get('proposal_open_contract') or {}
             if r.get('error'):
                 if time.time() - p['t'] > 600:
-                    fechados.append((p, None))
+                    fechados.append((p, None, {}))
                 continue
             if q.get('is_sold') or q.get('status') in ('won', 'lost', 'sold'):
-                fechados.append((p, r2(float(q.get('profit') or 0))))
+                fechados.append((p, r2(float(q.get('profit') or 0)), q))
         if not fechados:
             return
         parar = None
@@ -186,13 +186,28 @@ class Trabalhador(object):
             ids = {f[0]['cid'] for f in fechados}
             u['abertos'] = [p for p in (u.get('abertos') or []) if p['cid'] not in ids]
             s = u.setdefault('sessao', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0})
-            for p, pl in fechados:
+            for p, pl, q in fechados:
                 if pl is None or not self.nv.kv.setnx(P + 'contou:%s' % p['cid'], '1', 86400 * 3):
                     continue
                 s['pl'], s['n'] = r2(s['pl'] + pl), s['n'] + 1
                 s['w' if pl > 0 else 'l'] += 1
                 self.nv.op_log(self.conta, {'t': int(time.time()), 'sym': p['sym'], 'lado': p['lado'], 'g': p['g'], 'stake': p['stake'], 'pl': pl, 'cid': p['cid']})
                 sala_ok = (u.get('sv') or {}).get('%s|%s' % (p.get('k'), p.get('g')))
+                try:   # V2.2: Robô x Sala
+                    def _ep(a):
+                        try:
+                            return int(q.get(a + '_tick_time') or 0) or None
+                        except Exception:
+                            return None
+                    rec = {'t': int(time.time()), 'tipo': u.get('fila'), 'uk': self.conta, 'real': u.get('tipo') == 'real', 'sym': p['sym'], 'lado': p['lado'],
+                           'k': p.get('k'), 'g': p['g'], 'stake': p['stake'], 'pl': pl, 'won': pl > 0, 'sala': sala_ok, 'buy_t': p.get('t'), 'cid': p.get('cid'),
+                           'ex_ep': _ep('exit'), 'ex_q': str(q.get('exit_tick_display_value') or q.get('exit_tick') or ''),
+                           'en_ep': _ep('entry'), 'en_q': str(q.get('entry_tick_display_value') or q.get('entry_tick') or '')}
+                    if not rec['ex_ep']:
+                        rec['chaves'] = sorted(q.keys())[:60]
+                    self.nv.rxs(rec)
+                except Exception as _e:
+                    log('rxs', _e)
                 if sala_ok is not None and sala_ok != (pl > 0):
                     self.nv.op_log(self.conta, {'t': int(time.time()), 'aviso': '⚠ Diferença: no %s a sala marcou %s, mas o seu contrato na Deriv deu %s (contrato %s).' % (
                         'G%d' % p['g'] if p['g'] else 'SG', 'WIN' if sala_ok else 'LOSS', 'WIN' if pl > 0 else 'LOSS', p['cid'])})
@@ -284,6 +299,13 @@ class Nuvem(object):
                 log('migrou para conta:fila', len(novo))
         except Exception as e:
             log('migra', e)
+
+    def rxs(self, rec):   # V2.2: livro Robô x Sala (por dia, BRT)
+        k = P + 'rxs:' + datetime.now(BRT).strftime('%Y-%m-%d')
+        with self.lock:
+            L = self.kv.jget(k, []) or []
+            L.insert(0, rec)
+            self.kv.jset(k, L[:3000], ex=86400 * 8)
 
     def trabalhador(self, conta):
         t = self.trab.get(conta)
@@ -592,6 +614,55 @@ def register_nuvem_precisao(app, sala):
             n = 60
         return jsonify({'ok': True, 'versao': VERSAO, 'cfg': {k: v for k, v in u.items() if k != 'tok'} if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:n],
                         'saldo': info.get('saldo'), 'tipo': info.get('tipo'), 'todas': resumo(str(d['conta']))})
+
+    @app.route('/api/admin/sala-precisao/robo-x-sala', methods=['GET'])
+    def _npr_rxs():   # V2.2
+        s = os.environ.get('ADMIN_SENHA', '')
+        if not s or (request.headers.get('X-Admin-Token') or request.args.get('senha', '')) != s:
+            return jsonify({'ok': False, 'erro': 'sem acesso'}), 401
+        tipo = request.args.get('tipo') if request.args.get('tipo') in GTOP else None
+        dia = request.args.get('dia') or datetime.now(BRT).strftime('%Y-%m-%d')
+        if not re.match(r'^\d{4}-\d{2}-\d{2}$', dia):
+            return jsonify({'ok': False, 'erro': 'dia invalido'}), 400
+        recs = [r for r in (nv.kv.jget(P + 'rxs:' + dia, []) or []) if not tipo or r.get('tipo') == tipo]
+        cic = {}
+        for fl in ([tipo] if tipo else list(GTOP)):
+            for c in ((nv.kv.jget(SP.P + fl + ':dia:' + dia) or {}).get('ciclos') or []):
+                cic['%s:%s:%s' % (fl, c.get('sym'), c.get('t'))] = c
+        snap = {fl: (nv.kv.jget(SP.P + fl + ':snap') or {}) for fl in GTOP}
+        tot = {'n': 0, 'ok': 0, 'res': 0, 'tick': 0, 'sem': 0, 'aberta': 0}
+        por = {}
+        linhas = []
+        for r in recs:
+            c, g = cic.get(r.get('k')), int(r.get('g') or 0)
+            ps = (c or {}).get('passos') or []
+            x = {'t': r.get('t'), 'tipo': r.get('tipo'), 'conta': str(r.get('uk') or '').split(':')[0][-4:], 'real': r.get('real'), 'sym': r.get('sym'), 'lado': r.get('lado'),
+                 'g': g, 'stake': r.get('stake'), 'pl': r.get('pl'), 'won': r.get('won'), 'ex_ep': r.get('ex_ep'), 'ex_q': r.get('ex_q'), 'en_ep': r.get('en_ep'), 'en_q': r.get('en_q'),
+                 'cid': r.get('cid'), 'conf': (c or {}).get('t') or (int(str(r.get('k')).split(':')[-1]) if str(r.get('k') or '').split(':')[-1].isdigit() else None)}
+            if c and g < len(ps):
+                pa = ps[g]
+                x.update({'s_ep': pa.get('ep'), 's_q': pa.get('q'), 's_d': pa.get('d'), 's_ok': g == len(ps) - 1 and c.get('res') == 'win'})
+            else:
+                x['s_ok'] = r.get('sala')
+            if not c:
+                sn = snap.get(r.get('tipo')) or {}
+                x['st'] = 'aberta' if sn.get('k') == r.get('k') else 'sem'
+            elif g >= len(ps):
+                x['st'] = 'sem'
+            elif x['s_ok'] is not None and bool(x['s_ok']) != bool(r.get('won')):
+                x['st'] = 'res'
+            elif r.get('ex_ep') and x.get('s_ep') and int(r['ex_ep']) != int(x['s_ep']):
+                x['st'] = 'tick'
+            else:
+                x['st'] = 'ok'
+            if x['st'] in ('res', 'tick') and r.get('ex_ep') and x.get('s_ep'):
+                x['dt'] = int(r['ex_ep']) - int(x['s_ep'])
+            b = por.setdefault(r.get('tipo') or '?', {'n': 0, 'ok': 0, 'res': 0, 'tick': 0, 'sem': 0, 'aberta': 0})
+            for z in (tot, b):
+                z['n'] += 1
+                z[x['st']] += 1
+            linhas.append(x)
+        return jsonify({'ok': True, 'versao': VERSAO, 'dia': dia, 'tipo': tipo, 'total': tot, 'por': por, 'linhas': linhas[:600]})
 
     log('%s registrada' % VERSAO)
     return nv
