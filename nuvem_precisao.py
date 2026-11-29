@@ -18,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.7'   # V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.8'   # V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797, 'o3': 0.547, 'o4': 0.83}
@@ -487,6 +487,46 @@ class Nuvem(object):
             L.insert(0, rec)
             self.kv.jset(k, L[:3000], ex=86400 * 8)
 
+    def ciclos_fila(self, fila, dias=1):   # V2.8: sinais fechados da sala (mais novo primeiro)
+        out = []
+        for i in range(dias):
+            d = (datetime.now(BRT) - timedelta(days=i)).strftime('%Y-%m-%d')
+            h = None
+            if i == 0:
+                try:
+                    h = self.sala.filas[fila].dia()
+                except Exception:
+                    h = None
+            h = h or self.kv.jget(SP.P + fila + ':dia:' + d) or {}
+            out += [x for x in (h.get('ciclos') or []) if x.get('res') in ('win', 'loss')]
+        return out
+
+    def seq_loss(self, fila):   # V2.8: quantos LOSS seguidos a sala deu agora
+        n = 0
+        for x in self.ciclos_fila(fila, 2):
+            if x.get('res') != 'loss':
+                break
+            n += 1
+        return n
+
+    def depois_loss(self, fila):   # V2.8: depois de N LOSS seguidos da sala, o sinal seguinte ganhou quantas vezes (30 dias)
+        c = getattr(self, '_dl', {}).get(fila)
+        if c and time.time() - c[0] < 1800:
+            return c[1]
+        sq = [x.get('res') for x in reversed(self.ciclos_fila(fila, 30))]
+        r = {}
+        for N in (0, 1, 2, 3):
+            tot = ok = 0
+            for i in range(N, len(sq)):
+                if all(sq[j] == 'loss' for j in range(i - N, i)):
+                    tot += 1
+                    ok += 1 if sq[i] == 'win' else 0
+            r[str(N)] = {'n': tot, 'win': ok, 'pct': round(ok * 100.0 / tot, 1) if tot else None}
+        if not hasattr(self, '_dl'):
+            self._dl = {}
+        self._dl[fila] = (time.time(), r)
+        return r
+
     def trabalhador(self, conta):
         t = self.trab.get(conta)
         if t is None or not t.vivo:
@@ -536,6 +576,9 @@ class Nuvem(object):
             if len(sv) > 30:
                 for z in sorted(sv, key=lambda x: x)[:len(sv) - 30]:
                     sv.pop(z, None)
+            if cc.get('perdeu') and not cc.get('aberto') and ev.get('fim') and not ev['ok'] and ev['k'] != cc.get('k'):
+                cc['vl'] = int(cc.get('vl') or 0) + 1   # V2.8: a sala deu LOSS (outro sinal) enquanto o robô espera para recuperar
+                u['ciclo'] = cc
             if cc.get('k') != ev['k'] or cc.get('g') != ev['g'] or not cc.get('aberto'):
                 self.salva(conta, u)
                 return
@@ -576,8 +619,23 @@ class Nuvem(object):
                 u['ciclo'] = cc
             if cc.get('aberto'):
                 return
+            cp = str(u.get('cp') or '')
+            if cc.get('perdeu') and cp[:1] in ('l', 'm'):   # V2.8: recuperar só depois de N LOSS da sala ou de X minutos
+                need = int(cp[1:] or 0)
+                if cp[0] == 'l':
+                    falta, txt = int(cc.get('vl') or 0) < need, '⏳ Recuperação esperando a sala dar %d LOSS (%d de %d)' % (need, min(int(cc.get('vl') or 0), need), need)
+                else:
+                    seg = float(cc.get('t') or 0) + need * 60 - time.time()
+                    falta, txt = seg > 0, '⏳ Recuperação esperando %d min (falta %d:%02d)' % (need, max(0, int(seg)) // 60, max(0, int(seg)) % 60)
+                if falta:
+                    if not cc.get('av'):
+                        cc['av'] = 1
+                        u['ciclo'] = cc
+                        self.salva(conta, u)
+                        self.op_log(conta, {'t': int(time.time()), 'aviso': txt + ' · pulou %s de %s' % (ev['lado'], SP.NOME.get(ev['sym'], ev['sym']))})
+                    return
             if cc.get('perdeu'):
-                if int(cc.get('pul') or 0) < int(u.get('pulo') or 0):
+                if not cp and int(cc.get('pul') or 0) < int(u.get('pulo') or 0):
                     cc['pul'] = int(cc.get('pul') or 0) + 1
                     u['ciclo'] = cc
                     self.salva(conta, u)
@@ -593,6 +651,12 @@ class Nuvem(object):
                 mx = int(u.get('nsin') or 0)
                 if mx > 0 and int(s.get('sinais') or 0) >= mx:
                     return
+                esp = int(u.get('espera') or 0)
+                if esp > 0 and self.seq_loss(u['fila']) < esp:
+                    return   # V2.8: espera a sala dar N LOSS seguidos antes de começar
+                if float(u.get('base_pct') or 0) > 0:   # V2.8: entrada = % da banca de agora (saldo do começo + resultado da sessão)
+                    banca = float(u.get('saldo_ini') or 0) + float(s.get('pl') or 0) - sum(float(p['stake']) for p in (u.get('abertos') or []))
+                    u['base'] = max(0.35, math.floor(banca * float(u['base_pct']) + 1e-6) / 100.0)
                 n, perda = 0, 0.0
                 s['sinais'] = int(s.get('sinais') or 0) + 1
         else:
@@ -699,6 +763,15 @@ def register_nuvem_precisao(app, sala):
         s = os.environ.get('ADMIN_SENHA', '')
         return bool(s) and (request.headers.get('X-Admin-Token') or request.args.get('senha', '')) == s
 
+    @app.route('/api/sala-precisao/depois-loss', methods=['GET'])
+    def _npr_depois_loss():   # V2.8: "Começar depois de" — quanto o sinal seguinte ganhou depois de N LOSS (30 dias)
+        fl = request.args.get('tipo')
+        fl = fl if fl in GTOP else 'ou'
+        try:
+            return jsonify({'ok': True, 'tipo': fl, 'depois_de_loss': nv.depois_loss(fl), 'seq_loss': nv.seq_loss(fl)})
+        except Exception as e:
+            return jsonify({'ok': False, 'erro': str(e)[:80]}), 500
+
     @app.route('/api/nuvem-precisao/acesso', methods=['POST'])
     def _npr_acesso():   # V2.4: a página/menu pergunta se este login pode usar o robô
         d = request.get_json(silent=True) or {}
@@ -800,6 +873,18 @@ def register_nuvem_precisao(app, sala):
                   'nsin': int(num(cf.get('n'), 0, 0, 500)), 'cFim': 'parar' if cf.get('cFim') == 'parar' else 'reset', 'travaOn': False,
                   'sessao': {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0, 'ini': int(time.time())}, 'ciclo': {}, 'abertos': [], 'erros': 0,
                   'pm': u.get('pm') or {}})
+        u['espera'] = int(num(cf.get('esp'), 0, 0, 3))   # V2.8
+        u['cp'] = str(cf.get('cp') or '') if str(cf.get('cp') or '') in ('l1', 'l2', 'l3', 'm1', 'm3', 'm5', 'm10', 'm15') else ''
+        u['base_pct'] = num(cf.get('P'), 0, 0, 20) if cf.get('Em') == 'pct' else 0
+        if u['base_pct'] > 0:
+            try:
+                ac = [a for a in contas_do_token(u['tok']) if str(a.get('account_id')) == cdr]
+                u['saldo_ini'] = float((ac[0] if ac else {}).get('balance') or info.get('saldo') or 0)
+            except Exception:
+                u['saldo_ini'] = float(info.get('saldo') or 0)
+            if u['saldo_ini'] <= 0:
+                return jsonify({'ok': False, 'erro': 'não consegui ler o saldo da conta para calcular a porcentagem; tente de novo'}), 503
+            u['base'] = max(0.35, math.floor(u['saldo_ini'] * u['base_pct'] + 1e-6) / 100.0)
         if not (u['sl'] > 0):
             return jsonify({'ok': False, 'erro': 'coloque um limite de perda antes de ligar'}), 400
         nv.salva(conta, u)
@@ -808,8 +893,9 @@ def register_nuvem_precisao(app, sala):
         if conta not in L:
             L.append(conta)
             nv.kv.jset(P + 'lista', L)
-        nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 ROBÔ %s LIGADO · %s · conta %s · entrada $%.2f · %s · meta $%.2f · limite $%.2f%s' % (
-            NOMEF[fila].upper(), NOMEF[fila], info['tipo'].upper(), u['base'], ('até G%d' % G) if G else 'sem gale', u['tp'], u['sl'], (' · %d sinais' % u['nsin']) if u['nsin'] else '')})
+        nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 ROBÔ %s LIGADO · %s · conta %s · entrada %s · %s · meta $%.2f · limite $%.2f%s%s' % (
+            NOMEF[fila].upper(), NOMEF[fila], info['tipo'].upper(), ('%s%% da banca ($%.2f de $%.2f)' % (('%g' % u['base_pct']).replace('.', ','), u['base'], u['saldo_ini'])) if u.get('base_pct') else '$%.2f' % u['base'],
+            ('até G%d' % G) if G else 'sem gale', u['tp'], u['sl'], (' · %d sinais' % u['nsin']) if u['nsin'] else '', (' · começa depois de %d LOSS da sala' % u['espera']) if u['espera'] else '')})
         return jsonify({'ok': True, 'cfg': {k: v for k, v in u.items() if k != 'tok'}})
 
     @app.route('/api/nuvem-precisao/desligar', methods=['POST'])
