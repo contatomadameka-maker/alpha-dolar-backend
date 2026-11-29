@@ -358,7 +358,7 @@ def _f2(v):
         return ''
 
 
-_FL_PREC = {'ou': 'Over / Under', 'df': 'Differs', 'sd': 'Sobe / Desce'}
+_FL_PREC = {'ou': 'Over / Under', 'df': 'Differs', 'sd': 'Sobe / Desce', 'o3': 'Over 3 / Under 6', 'o4': 'Over 4 / Under 5'}   # PUSH-PRECISAO-O34
 
 
 def _nome_robo(nome, rid, conta):   # PUSH-NOMES-V1: nome do robô na 1ª linha do aviso (Sala Precisão: + a sala)

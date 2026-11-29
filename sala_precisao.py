@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V8'  # V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V9'  # V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -32,8 +32,8 @@ WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
                        'wss://ws.derivws.com/websockets/v3?app_id=1089'] if u]
 BRT = timezone(timedelta(hours=-3))
 # pagamento medido pelo App ID da Alpha (28/11/2026): lucro de um acerto sobre $1
-PAGA = {'ou': 0.337, 'df': 0.053, 'sd': 0.797}
-CHANCE = {'ou': .7, 'df': .9, 'sd': .5}
+PAGA = {'ou': 0.337, 'df': 0.053, 'sd': 0.797, 'o3': 0.547, 'o4': 0.83}
+CHANCE = {'ou': .7, 'df': .9, 'sd': .5, 'o3': .6, 'o4': .5}
 TIPOS = {'ou': {'nome': 'Over / Under', 'lados': {'OVER 2': (lambda d: d > 2), 'UNDER 7': (lambda d: d < 7)},
                 'contra': {'OVER 2': (lambda d: d <= 2), 'UNDER 7': (lambda d: d >= 7)}, 'gtop': 3},
          # SALA-PRECISAO-V2: Differs — o dígito X saiu (confirma) vezes seguidas → "DIFERENTE DE X" no tick seguinte
@@ -41,10 +41,18 @@ TIPOS = {'ou': {'nome': 'Over / Under', 'lados': {'OVER 2': (lambda d: d > 2), '
                 'contra': {('DIFERENTE DE %d' % x): (lambda d, x=x: d == x) for x in range(10)}, 'gtop': 2},
          # SALA-PRECISAO-V3: Sobe / Desce — o preço caiu (confirma) ticks seguidos → SOBE no tick seguinte (e o contrário). Empate (= preço igual) perde.
          'sd': {'nome': 'Sobe / Desce', 'campo': 'up', 'lados': {'SOBE': (lambda v: v == 1), 'DESCE': (lambda v: v == 0)},
-                'contra': {'SOBE': (lambda v: v == 0), 'DESCE': (lambda v: v == 1)}, 'gtop': 3}}
+                'contra': {'SOBE': (lambda v: v == 0), 'DESCE': (lambda v: v == 1)}, 'gtop': 3},
+         # SALA-PRECISAO-V9: Over 3 / Under 6 (60%) — 0–3 seguidos → OVER 3 · 6–9 seguidos → UNDER 6 (4 e 5 ganham nos dois)
+         'o3': {'nome': 'Over 3 / Under 6', 'lados': {'OVER 3': (lambda d: d > 3), 'UNDER 6': (lambda d: d < 6)},
+                'contra': {'OVER 3': (lambda d: d <= 3), 'UNDER 6': (lambda d: d >= 6)}, 'gtop': 3},
+         # SALA-PRECISAO-V9: Over 4 / Under 5 (50%) — 0–4 seguidos → OVER 4 · 5–9 seguidos → UNDER 5
+         'o4': {'nome': 'Over 4 / Under 5', 'lados': {'OVER 4': (lambda d: d > 4), 'UNDER 5': (lambda d: d < 5)},
+                'contra': {'OVER 4': (lambda d: d <= 4), 'UNDER 5': (lambda d: d >= 5)}, 'gtop': 3}}
 CFG0 = {'ou': {'gmax': 2, 'confirma': 3, 'pausa': 300, 'mercados': MERC},
         'df': {'gmax': 1, 'confirma': 3, 'pausa': 300, 'mercados': MERC},
-        'sd': {'gmax': 3, 'confirma': 4, 'pausa': 300, 'mercados': MERC}}
+        'sd': {'gmax': 3, 'confirma': 4, 'pausa': 300, 'mercados': MERC},
+        'o3': {'gmax': 2, 'confirma': 3, 'pausa': 300, 'mercados': MERC},
+        'o4': {'gmax': 3, 'confirma': 4, 'pausa': 300, 'mercados': MERC}}
 TICKS = {s: deque(maxlen=60) for s in MERC}
 HOOKS = []   # V6: funções chamadas com cada evento do sinal (o robô na nuvem escuta aqui)
 ULTQ = {}
@@ -210,9 +218,9 @@ class Fila(object):
 
 
 # ---------- SALA-PRECISAO-V5: Telegram (grupo com tópicos; usa o mesmo bot da sala de Par/Ímpar) ----------
-TG0 = {'chat': -1005963044454, 'top': {'ou': 2, 'df': 3, 'sd': 4, 'av': 5}, 'link': 'https://t.me/+p6UQTtUJ5wg0YmIx',
+TG0 = {'chat': -1005963044454, 'top': {'ou': 2, 'df': 3, 'sd': 4, 'av': 5, 'o3': 357, 'o4': 360}, 'link': 'https://t.me/+p6UQTtUJ5wg0YmIx',
        'pagina': 'https://alphadolar.online/sala-precisao-amostra.html'}
-CAB = {'ou': '⇅ OVER / UNDER', 'df': '≠ DIFFERS', 'sd': '↗ SOBE / DESCE'}
+CAB = {'ou': '⇅ OVER / UNDER', 'df': '≠ DIFFERS', 'sd': '↗ SOBE / DESCE', 'o3': '⇅ OVER 3 / UNDER 6', 'o4': '⚖️ OVER 4 / UNDER 5'}
 PLACAR_H = ('10:30', '14:30', '18:30', '22:30')
 
 
@@ -232,7 +240,9 @@ class Tele(object):
 
     def cfg(self):
         c = dict(TG0)
-        c.update(self.kv.jget(P + 'tg') or {})
+        x = self.kv.jget(P + 'tg') or {}
+        c.update(x)
+        c['top'] = dict(TG0['top'], **(x.get('top') or {}))   # V9: tópicos novos entram mesmo com uma config antiga guardada
         return c
 
     def ligado(self, tipo):

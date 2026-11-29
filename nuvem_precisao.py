@@ -18,13 +18,13 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.6'   # V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.7'   # V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
-PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797}
-PM_LIM = {'ou': (0.15, 0.6), 'df': (0.01, 0.15), 'sd': (0.5, 1.0)}
-GTOP = {'ou': 2, 'df': 1, 'sd': 3}
-NOMEF = {'ou': 'Over / Under', 'df': 'Differs', 'sd': 'Sobe / Desce'}
+PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797, 'o3': 0.547, 'o4': 0.83}
+PM_LIM = {'ou': (0.15, 0.6), 'df': (0.01, 0.15), 'sd': (0.5, 1.0), 'o3': (0.3, 0.8), 'o4': (0.5, 1.1)}
+GTOP = {'ou': 2, 'df': 1, 'sd': 3, 'o3': 3, 'o4': 3}
+NOMEF = {'ou': 'Over / Under', 'df': 'Differs', 'sd': 'Sobe / Desce', 'o3': 'Over 3 / Under 6', 'o4': 'Over 4 / Under 5'}
 
 
 # V2.4: acesso ao robô (em teste): só as contas da lista, a não ser que o admin libere para todos.
@@ -106,7 +106,7 @@ def extrato_antigo(kv):   # V2.6: uma vez: contratos dos últimos 8 dias (livro 
     tm.start()
 
 
-NOME_FERR = {'sinais-vip': 'Sinais VIP', 'precisao-ou': 'Precisão · Over/Under', 'precisao-df': 'Precisão · Differs', 'precisao-sd': 'Precisão · Sobe/Desce',
+NOME_FERR = {'sinais-vip': 'Sinais VIP', 'precisao-ou': 'Precisão · Over/Under', 'precisao-df': 'Precisão · Differs', 'precisao-sd': 'Precisão · Sobe/Desce', 'precisao-o3': 'Precisão · Over 3/Under 6', 'precisao-o4': 'Precisão · Over 4/Under 5',
              'double': 'Alpha Double', 'clique': 'Alpha Clique', 'clique2': 'Clique 2.0', 'orbita': 'Alpha Órbita', 'visao': 'Alpha Visão', 'pulso': 'Alpha Pulso', 'auto': 'Automação'}
 
 
@@ -219,6 +219,8 @@ def fim_do_ciclo(n, tam):
 def contrato(fila, lado):
     if fila == 'ou':
         return ('DIGITOVER', '2') if 'OVER' in lado else ('DIGITUNDER', '7')
+    if fila in ('o3', 'o4'):   # V2.7: a barreira vem do próprio sinal (OVER 3 / UNDER 6 · OVER 4 / UNDER 5)
+        return ('DIGITOVER' if 'OVER' in lado else 'DIGITUNDER'), ''.join(ch for ch in lado if ch.isdigit())
     if fila == 'df':
         return 'DIGITDIFF', str(int(''.join(ch for ch in lado if ch.isdigit()) or 0))
     return ('CALL', None) if lado == 'SOBE' else ('PUT', None)
@@ -509,7 +511,7 @@ class Nuvem(object):
     def segue(self, u, ev):
         if u.get('fila') != ev['tipo']:
             return False
-        if ev['tipo'] == 'ou':
+        if ev['tipo'] in ('ou', 'o3', 'o4'):   # V2.7: "só Over" / "só Under" também nas salas novas
             ld = u.get('lado') or 'os2'
             return ld == 'os2' or (ld == 'over') == ('OVER' in ev['lado'])
         return True
