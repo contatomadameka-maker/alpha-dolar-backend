@@ -18,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2'
+VERSAO = 'NUVEM-PRECISAO-V2.1'   # V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797}
@@ -192,6 +192,10 @@ class Trabalhador(object):
                 s['pl'], s['n'] = r2(s['pl'] + pl), s['n'] + 1
                 s['w' if pl > 0 else 'l'] += 1
                 self.nv.op_log(self.conta, {'t': int(time.time()), 'sym': p['sym'], 'lado': p['lado'], 'g': p['g'], 'stake': p['stake'], 'pl': pl, 'cid': p['cid']})
+                sala_ok = (u.get('sv') or {}).get('%s|%s' % (p.get('k'), p.get('g')))
+                if sala_ok is not None and sala_ok != (pl > 0):
+                    self.nv.op_log(self.conta, {'t': int(time.time()), 'aviso': '⚠ Diferença: no %s a sala marcou %s, mas o seu contrato na Deriv deu %s (contrato %s).' % (
+                        'G%d' % p['g'] if p['g'] else 'SG', 'WIN' if sala_ok else 'LOSS', 'WIN' if pl > 0 else 'LOSS', p['cid'])})
                 tv, tp = int(u.get('trava') or 0), float(u.get('tp') or 0)
                 if tv and tp > 0 and not u.get('travaOn') and s['pl'] >= max(tp * tv / 100.0, float(u.get('base') or 0.35)) - 1e-9:
                     u['travaOn'] = True
@@ -325,6 +329,11 @@ class Nuvem(object):
         NT = sum(tam)
         s = u.setdefault('sessao', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0})
         if ev['ev'] == 'res':
+            sv = u.setdefault('sv', {})   # V2.1: o que a sala marcou em cada passo (para conferir com o contrato)
+            sv['%s|%s' % (ev['k'], ev['g'])] = bool(ev['ok'])
+            if len(sv) > 30:
+                for z in sorted(sv, key=lambda x: x)[:len(sv) - 30]:
+                    sv.pop(z, None)
             if cc.get('k') != ev['k'] or cc.get('g') != ev['g'] or not cc.get('aberto'):
                 return
             if ev['ok']:

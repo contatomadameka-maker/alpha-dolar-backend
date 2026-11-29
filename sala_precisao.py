@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V6'  # V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V7'  # V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -147,6 +147,8 @@ class Fila(object):
         if st['fase'] == 'atencao':
             if self.T['contra'][st['lado']](d):
                 st.update({'fase': 'entrada', 'passo': 0, 't_conf': int(ep), 'passos': [], 'conf': {'ep': int(ep), 'q': q}})
+                if self.T.get('campo') == 'up':
+                    st['pula'] = 1   # V7: no Rise/Fall de 1 tick da Deriv, o tick seguinte é o de ENTRADA; o resultado é o movimento do tick depois dele
                 st['k'] = '%s:%s:%s' % (self.tipo, sym, int(ep))
                 emite({'ev': 'entra', 'tipo': self.tipo, 'k': st['k'], 'g': 0, 'sym': sym, 'lado': st['lado'], 'gmax': c['gmax'], 't': time.time()})
                 self.sala.tg.sinal(self.tipo, st, c)
@@ -159,6 +161,10 @@ class Fila(object):
             self.snap()
             return
         if st['fase'] == 'entrada':
+            if st.get('pula'):   # V7: tick de entrada do contrato (Sobe/Desce): só guarda, o resultado vem no próximo
+                st['pula'], st['ent'] = 0, {'ep': int(ep), 'q': q}
+                self.snap()
+                return
             g, ok = st['passo'], self.T['lados'][st['lado']](d)
             st['passos'].append({'g': g, 'ep': int(ep), 'd': ({1: '▲', 0: '▼', -1: '='}.get(d, d) if self.T.get('campo') == 'up' else d), 'q': q})
             emite({'ev': 'res', 'tipo': self.tipo, 'k': st.get('k'), 'g': g, 'ok': bool(ok), 'fim': bool(ok or g >= c['gmax']), 'sym': sym, 'd': st['passos'][-1]['d'], 't': time.time()})
@@ -168,6 +174,8 @@ class Fila(object):
                 self.fecha(ok, c)
             else:
                 st['passo'] = g + 1
+                if self.T.get('campo') == 'up':
+                    st['pula'] = 1   # V7: o gale também entra no tick seguinte e é julgado no próximo
                 self.sala.tg.sinal(self.tipo, st, c)
                 self.snap()
 
