@@ -1,0 +1,539 @@
+# -*- coding: utf-8 -*-
+"""NUVEM-PRECISAO-V1 — robô na nuvem da Sala Precisão (Over/Under, Differs, Sobe/Desce).
+
+- Escuta os eventos da sala (sala_precisao.HOOKS) no mesmo processo que lê os ticks: entra no tick que a sala julga
+  (SG no tick seguinte à confirmação, gales nos seguintes), com a conta Deriv da pessoa (token + OTP).
+- Proteções iguais às do Sinais VIP: gales no sinal, ciclos de recuperação (+ gales na recuperação), pular N sinais antes
+  de recuperar, trava de lucro, meta, limite de perda estrito (nenhuma entrada passa dele), "quantos sinais fazer".
+- Conta real só com plano; demo e real só para quem está no grupo do Telegram da sala.
+Rotas: POST /api/nuvem-precisao/ligar|desligar|estado|limpar {token, conta[, pessoa, cfg]} · GET /api/sala-precisao/tg/status?pessoa=
+"""
+import os, json, time, math, threading, queue, hashlib
+from datetime import datetime, timedelta, timezone
+
+try:
+    from nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log
+except Exception:   # pragma: no cover
+    from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
+import sala_precisao as SP
+
+VERSAO = 'NUVEM-PRECISAO-V1'
+P = 'nuvem_pr:'
+BRT = timezone(timedelta(hours=-3))
+PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797}
+PM_LIM = {'ou': (0.15, 0.6), 'df': (0.01, 0.15), 'sd': (0.5, 1.0)}
+GTOP = {'ou': 2, 'df': 1, 'sd': 3}
+NOMEF = {'ou': 'Over / Under', 'df': 'Differs', 'sd': 'Sobe / Desce'}
+
+
+def log(*a):
+    _log('[NuvemPrecisao]', *a)
+
+
+def r2(v):
+    return round(float(v) + 1e-9, 2)
+
+
+def ceil2(v):
+    return math.ceil(float(v) * 100 - 1e-6) / 100.0
+
+
+def f2(v):
+    return ('−' if v < 0 else '+') + '$%.2f' % abs(v)
+
+
+def tamanhos(u):
+    G = int(u.get('G', 0))
+    gr = G if int(u.get('Gr', -1)) < 0 else int(u['Gr'])
+    return [G + 1] + [gr + 1] * (max(1, int(u.get('C') or 1)) - 1)
+
+
+def fim_do_ciclo(n, tam):
+    """índice da última entrada do ciclo onde está a entrada n (e o número do ciclo)"""
+    a = 0
+    for j, t in enumerate(tam):
+        if n < a + t:
+            return a + t - 1, j
+        a += t
+    return a - 1, len(tam) - 1
+
+
+def contrato(fila, lado):
+    if fila == 'ou':
+        return ('DIGITOVER', '2') if 'OVER' in lado else ('DIGITUNDER', '7')
+    if fila == 'df':
+        return 'DIGITDIFF', str(int(''.join(ch for ch in lado if ch.isdigit()) or 0))
+    return ('CALL', None) if lado == 'SOBE' else ('PUT', None)
+
+
+class Trabalhador(object):
+    """uma conta ligada: fila de compras + conferência dos contratos (thread própria)"""
+
+    def __init__(self, nv, conta):
+        self.nv, self.conta, self.q, self.c, self.vivo = nv, conta, queue.Queue(), None, True
+        threading.Thread(target=self.laco, daemon=True).start()
+
+    def laco(self):
+        while self.vivo:
+            try:
+                job = self.q.get(timeout=0.4)
+            except queue.Empty:
+                job = None
+            try:
+                u = self.nv.cfg(self.conta)
+                if not u:
+                    continue
+                if self.c is None or self.c.tok != u.get('tok'):
+                    if self.c:
+                        self.c.fecha()
+                    self.c = Conexao(u.get('tok', ''), self.conta)
+                if job:
+                    self.compra(u, job)
+                else:
+                    self.confere()
+                    if self.nv.ligado(self.conta) and time.time() - self.c.ult > 20:
+                        self.c.req({'ping': 1}, 8)
+                    if not self.nv.ligado(self.conta) and not (self.nv.cfg(self.conta).get('abertos')):
+                        self.vivo = False
+                        self.nv.trab.pop(self.conta, None)
+            except PermissionError:
+                if self.nv.ligado(self.conta):
+                    self.nv.para(self.conta, 'SUA SESSÃO NA DERIV EXPIROU: abra o Alpha Sinais Precisão e ligue o robô de novo')
+            except Exception as e:
+                log('trab', self.conta[-3:], e)
+                time.sleep(1)
+
+    def perdeu_entrada(self, job, motivo):
+        self.nv.op_log(self.conta, {'t': int(time.time()), 'aviso': motivo})
+        with self.nv.trava(self.conta):
+            u = self.nv.cfg(self.conta)
+            cc = u.get('ciclo') or {}
+            if cc.get('k') == job['k'] and cc.get('g') == job['g']:
+                cc['aberto'] = False
+                if float(cc.get('perda') or 0) > 0:
+                    cc['perdeu'], cc['pul'] = True, 0   # o que já perdeu é recuperado no próximo sinal
+                else:
+                    cc = {}
+                u['ciclo'] = cc
+                self.nv.salva(self.conta, u)
+
+    def compra(self, u, job):
+        if not self.nv.ligado(self.conta):
+            return
+        lim = 0.8 if str(job['sym']).startswith('1HZ') else 1.7
+        if time.time() - job['t'] > lim:
+            return self.perdeu_entrada(job, '%s perdida: o servidor atrasou (o tick já tinha passado)' % ('Entrada' if not job['g'] else 'G%d' % job['g']))
+        ct, bar = contrato(job['fila'], job['lado'])
+        par = {'contract_type': ct, 'amount': job['stake'], 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'duration': 1, 'duration_unit': 't'}
+        if bar is not None:
+            par['barrier'] = bar
+        par[self.c.symkey] = job['sym']
+        r = self.c.req({'buy': 1, 'price': job['stake'], 'parameters': par}, 6)
+        msg = ((r.get('error') or {}).get('message') or '')
+        if r.get('error') and ('symbol' in msg.lower() or 'Properties not allowed' in msg or 'validation' in msg.lower()):
+            par.pop(self.c.symkey, None)
+            self.c.symkey = 'symbol' if self.c.symkey == 'underlying_symbol' else 'underlying_symbol'
+            par[self.c.symkey] = job['sym']
+            r = self.c.req({'buy': 1, 'price': job['stake'], 'parameters': par}, 6)
+            msg = ((r.get('error') or {}).get('message') or '')
+        if r.get('error'):
+            self.perdeu_entrada(job, 'A Deriv recusou a entrada: ' + msg[:120])
+            with self.nv.trava(self.conta):
+                u = self.nv.cfg(self.conta)
+                u['erros'] = int(u.get('erros') or 0) + 1
+                self.nv.salva(self.conta, u)
+            if u['erros'] >= 3 or 'balance' in msg.lower() or 'insufficient' in msg.lower():
+                self.nv.para(self.conta, 'PARADO: a Deriv recusou (%s)' % msg[:90])
+            return
+        b = r.get('buy') or {}
+        with self.nv.trava(self.conta):
+            u = self.nv.cfg(self.conta)
+            u['erros'] = 0
+            try:
+                pm = float(b.get('payout')) / float(b.get('buy_price')) - 1
+                lo, hi = PM_LIM[job['fila']]
+                if lo < pm < hi:
+                    u.setdefault('pm', {})[job['fila']] = pm
+            except Exception:
+                pass
+            u.setdefault('abertos', []).append({'cid': b.get('contract_id'), 'stake': float(b.get('buy_price') or job['stake']), 'g': job['g'], 'n': job['n'],
+                                                'k': job['k'], 'sym': job['sym'], 'lado': job['lado'], 't': int(time.time())})
+            self.nv.salva(self.conta, u)
+
+    def confere(self):
+        u = self.nv.cfg(self.conta)
+        ab = u.get('abertos') or []
+        if not ab:
+            return
+        fechados = []
+        for p in list(ab):
+            if time.time() - p['t'] < 1.5:
+                continue
+            r = self.c.req({'proposal_open_contract': 1, 'contract_id': p['cid']}, 6)
+            q = r.get('proposal_open_contract') or {}
+            if r.get('error'):
+                if time.time() - p['t'] > 600:
+                    fechados.append((p, None))
+                continue
+            if q.get('is_sold') or q.get('status') in ('won', 'lost', 'sold'):
+                fechados.append((p, r2(float(q.get('profit') or 0))))
+        if not fechados:
+            return
+        parar = None
+        with self.nv.trava(self.conta):
+            u = self.nv.cfg(self.conta)
+            ids = {f[0]['cid'] for f in fechados}
+            u['abertos'] = [p for p in (u.get('abertos') or []) if p['cid'] not in ids]
+            s = u.setdefault('sessao', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0})
+            for p, pl in fechados:
+                if pl is None or not self.nv.kv.setnx(P + 'contou:%s' % p['cid'], '1', 86400 * 3):
+                    continue
+                s['pl'], s['n'] = r2(s['pl'] + pl), s['n'] + 1
+                s['w' if pl > 0 else 'l'] += 1
+                self.nv.op_log(self.conta, {'t': int(time.time()), 'sym': p['sym'], 'lado': p['lado'], 'g': p['g'], 'stake': p['stake'], 'pl': pl, 'cid': p['cid']})
+                tv, tp = int(u.get('trava') or 0), float(u.get('tp') or 0)
+                if tv and tp > 0 and not u.get('travaOn') and s['pl'] >= max(tp * tv / 100.0, float(u.get('base') or 0.35)) - 1e-9:
+                    u['travaOn'] = True
+                    self.nv.op_log(self.conta, {'t': int(time.time()), 'aviso': '🔒 Trava de lucro ligada (passou de %d%% da meta): se vier um LOSS, o robô para e segura o lucro.' % tv})
+                elif pl <= 0 and u.get('travaOn'):
+                    parar = '🔒 TRAVA DE LUCRO: perdeu depois de passar de %d%% da meta · resultado %s' % (int(u.get('trava') or 0), f2(s['pl']))
+            cc = u.get('ciclo') or {}
+            livre = not u['abertos'] and not cc.get('aberto')
+            if not parar and livre:
+                tp, mx = float(u.get('tp') or 0), int(u.get('nsin') or 0)
+                if tp > 0 and s['pl'] >= tp - 1e-9 and not cc.get('perdeu'):
+                    parar = '🎯 META ATINGIDA: %s' % f2(s['pl'])
+                elif u.get('pararCiclo'):
+                    parar = u.pop('pararCiclo')
+                elif mx > 0 and int(s.get('sinais') or 0) >= mx and not cc.get('perdeu'):
+                    parar = '✔ FEZ OS %d SINAIS QUE VOCÊ PEDIU · resultado %s' % (mx, f2(s['pl']))
+            self.nv.salva(self.conta, u)
+        if parar and self.nv.ligado(self.conta):
+            self.nv.para(self.conta, parar)
+
+
+class Nuvem(object):
+    def __init__(self, sala):
+        self.sala, self.kv = sala, KV()
+        self.trab, self.lock, self.locks, self.tgc = {}, threading.Lock(), {}, {}
+
+    def lista(self):
+        return self.kv.jget(P + 'lista', []) or []
+
+    def trava(self, conta):
+        with self.lock:
+            return self.locks.setdefault(conta, threading.RLock())
+
+    def cfg(self, conta):
+        return self.kv.jget(P + 'u:' + conta) or {}
+
+    def salva(self, conta, u):
+        self.kv.jset(P + 'u:' + conta, {k: v for k, v in u.items() if k != 'ligado'}, ex=86400 * 30)
+
+    def ligado(self, conta):
+        return self.kv.get(P + 'on:' + conta) == '1'
+
+    def liga(self, conta, on):
+        self.kv.set(P + 'on:' + conta, '1' if on else '0')
+
+    def op_log(self, conta, reg):
+        k = P + 'ops:' + conta
+        L = self.kv.jget(k, []) or []
+        L.insert(0, reg)
+        self.kv.jset(k, L[:300], ex=86400 * 30)
+
+    def para(self, conta, motivo):
+        self.liga(conta, False)
+        with self.trava(conta):
+            u = self.cfg(conta)
+            u['parado'], u['t_parou'] = motivo, int(time.time())
+            self.salva(conta, u)
+        self.op_log(conta, {'t': int(time.time()), 'aviso': motivo})
+        log('%s…%s parado: %s' % (conta[:3], conta[-3:], motivo))
+
+    def trabalhador(self, conta):
+        t = self.trab.get(conta)
+        if t is None or not t.vivo:
+            t = self.trab[conta] = Trabalhador(self, conta)
+        return t
+
+    # ---------- eventos da sala ----------
+    def evento(self, ev):
+        for conta in self.lista():
+            if not self.ligado(conta):
+                continue
+            try:
+                with self.trava(conta):
+                    self.decide(conta, ev)
+            except Exception as e:
+                log('decide', conta[-3:], e)
+        if ev.get('ev') == 'res':   # depois do resultado da sala, quem tem contrato aberto confere logo
+            for conta in self.lista():
+                if conta in self.trab:
+                    pass
+
+    def segue(self, u, ev):
+        if u.get('fila') != ev['tipo']:
+            return False
+        if ev['tipo'] == 'ou':
+            ld = u.get('lado') or 'os2'
+            return ld == 'os2' or (ld == 'over') == ('OVER' in ev['lado'])
+        return True
+
+    def stake(self, u, n, perda):
+        base = float(u.get('base') or 0.35)
+        if n <= 0 or perda <= 0:
+            return r2(base)
+        pm = float((u.get('pm') or {}).get(u['fila']) or PM0[u['fila']])
+        return max(0.35, ceil2((perda + base * pm) / pm))
+
+    def decide(self, conta, ev):
+        u = self.cfg(conta)
+        if not u or u.get('fila') != ev['tipo']:
+            return
+        cc, tam = u.get('ciclo') or {}, tamanhos(u)
+        NT = sum(tam)
+        s = u.setdefault('sessao', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0})
+        if ev['ev'] == 'res':
+            if cc.get('k') != ev['k'] or cc.get('g') != ev['g'] or not cc.get('aberto'):
+                return
+            if ev['ok']:
+                u['ciclo'] = {}
+            else:
+                n = int(cc.get('n') or 0)
+                cc['perda'] = r2(float(cc.get('perda') or 0) + float(cc.get('ult') or 0))
+                fim, j = fim_do_ciclo(n, tam)
+                if n >= fim or ev.get('fim'):
+                    cc['aberto'] = False
+                    if fim >= NT - 1:
+                        self.op_log(conta, {'t': int(time.time()), 'aviso': '❌ Perdeu %s (−$%.2f)%s' % ('todos os %d ciclos' % len(tam) if len(tam) > 1 else 'o sinal inteiro', cc['perda'],
+                                                                                                 ' · o robô vai parar, como você escolheu' if u.get('cFim') == 'parar' else ' · volta para a entrada inicial')})
+                        if u.get('cFim') == 'parar':
+                            u['pararCiclo'] = 'PAROU: perdeu %s, como você escolheu' % ('os %d ciclos' % len(tam) if len(tam) > 1 else 'o sinal')
+                        cc = {}
+                    else:
+                        cc.update({'perdeu': True, 'n': fim, 'pul': 0, 't': time.time()})
+                        self.op_log(conta, {'t': int(time.time()), 'aviso': '🔁 Ciclo %d de %d perdido (−$%.2f): a recuperação entra %s' % (
+                            j + 1, len(tam), cc['perda'], 'no próximo sinal' if not int(u.get('pulo') or 0) else 'depois de pular %d sinal(is)' % int(u['pulo']))})
+                u['ciclo'] = cc
+            self.salva(conta, u)
+            return
+        # ev == 'entra'
+        if not self.segue(u, ev):
+            return
+        g = int(ev['g'])
+        if g == 0:
+            if cc.get('aberto'):
+                return
+            if cc.get('perdeu'):
+                if int(cc.get('pul') or 0) < int(u.get('pulo') or 0):
+                    cc['pul'] = int(cc.get('pul') or 0) + 1
+                    u['ciclo'] = cc
+                    self.salva(conta, u)
+                    self.op_log(conta, {'t': int(time.time()), 'aviso': '⏭ Pulou o sinal %s de %s (pulo %d de %d antes de recuperar)' % (ev['lado'], SP.NOME.get(ev['sym'], ev['sym']), cc['pul'], int(u['pulo']))})
+                    return
+                n, perda = int(cc.get('n') or 0) + 1, float(cc.get('perda') or 0)
+                if n > NT - 1:
+                    u['ciclo'] = {}
+                    self.salva(conta, u)
+                    return
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '🔁 Recuperação: entra em %s · %s (recupera $%.2f)' % (ev['lado'], SP.NOME.get(ev['sym'], ev['sym']), perda)})
+            else:
+                mx = int(u.get('nsin') or 0)
+                if mx > 0 and int(s.get('sinais') or 0) >= mx:
+                    return
+                n, perda = 0, 0.0
+                s['sinais'] = int(s.get('sinais') or 0) + 1
+        else:
+            if cc.get('k') != ev['k'] or not cc.get('aberto') or cc.get('g') != g - 1:
+                return
+            n = int(cc.get('n') or 0) + 1
+            fim, _j = fim_do_ciclo(int(cc.get('n') or 0), tam)
+            if n > fim:
+                return
+            perda = float(cc.get('perda') or 0)
+        st = self.stake(u, n, perda)
+        aberto = sum(float(p['stake']) for p in (u.get('abertos') or []))
+        Pl = float(s.get('pl') or 0) - aberto
+        sl, tp = float(u.get('sl') or 0), float(u.get('tp') or 0)
+        if sl > 0 and -Pl + st > sl + 1e-9:
+            u['ciclo'] = {}
+            self.salva(conta, u)
+            threading.Thread(target=self.para, args=(conta, '⛔ a próxima entrada ($%.2f) passaria do seu limite de perda ($%.2f) · resultado %s' % (st, sl, f2(Pl))), daemon=True).start()
+            return
+        if g == 0 and tp > 0 and Pl >= tp and not cc.get('perdeu'):
+            threading.Thread(target=self.para, args=(conta, '🎯 META ATINGIDA: %s' % f2(Pl)), daemon=True).start()
+            return
+        if st * 2 > 9990 and u['fila'] != 'df':
+            threading.Thread(target=self.para, args=(conta, 'PARADO: a entrada de $%.2f passaria do limite da Deriv por operação' % st), daemon=True).start()
+            return
+        u['ciclo'] = {'k': ev['k'], 'g': g, 'n': n, 'perda': perda, 'ult': st, 'aberto': True, 'perdeu': False, 'pul': 0, 't': time.time()}
+        self.salva(conta, u)
+        self.trabalhador(conta).q.put({'fila': u['fila'], 'k': ev['k'], 'g': g, 'n': n, 'sym': ev['sym'], 'lado': ev['lado'], 'stake': st, 't': ev.get('t') or time.time()})
+
+    def vigia(self):
+        """no processo que lê os ticks da sala: mantém um trabalhador para quem tem contrato aberto"""
+        while True:
+            try:
+                if self.sala.pid == os.getpid():
+                    for conta in self.lista():
+                        u = self.cfg(conta)
+                        if (self.ligado(conta) or u.get('abertos')) and conta not in self.trab:
+                            self.trabalhador(conta)
+            except Exception as e:
+                log('vigia', e)
+            time.sleep(5)
+
+    # ---------- Telegram: a pessoa está no grupo? ----------
+    def membro(self, pessoa, forca=False):
+        c = self.tgc.get(pessoa)
+        if c and time.time() - c[2] < (6 if forca else (300 if c[1] else 12)):
+            return c[0], c[1]
+        uid = self.kv.get('sala_dig:tguser:' + pessoa)
+        if not uid:
+            r = (False, False, time.time())
+        else:
+            cfg = self.sala.tg.cfg()
+            ok, erro, j = SP._tg_call('getChatMember', {'chat_id': cfg['chat'], 'user_id': int(uid)})
+            st = ((j or {}).get('result') or {}) if ok else {}
+            s = st.get('status') or ''
+            mem = s in ('creator', 'administrator', 'member') or (s == 'restricted' and bool(st.get('is_member')))
+            r = (True, bool(mem), time.time())
+        self.tgc[pessoa] = r
+        return r[0], r[1]
+
+
+def register_nuvem_precisao(app, sala):
+    from flask import request, jsonify
+    import re
+    nv = Nuvem(sala)
+    SP.HOOKS.append(nv.evento)
+    threading.Thread(target=nv.vigia, daemon=True).start()
+    cache = {}
+
+    def dono(d):
+        tok, conta = str(d.get('token') or '').strip(), str(d.get('conta') or '').strip()
+        if not tok or not conta:
+            return None, 'faltou token ou conta'
+        h = hashlib.sha256((tok + '|' + conta).encode()).hexdigest()
+        c = cache.get(h)
+        if c and time.time() - c[0] < 600:
+            return c[1], None
+        try:
+            ac = [a for a in contas_do_token(tok) if str(a.get('account_id')) == conta]
+        except PermissionError:
+            return None, 'sua sessão na Deriv expirou: entre de novo'
+        except Exception as e:
+            return None, 'Deriv não respondeu (%s)' % str(e)[:60]
+        if not ac:
+            return None, 'essa conta não é deste login'
+        info = {'tipo': ac[0].get('account_type'), 'moeda': ac[0].get('currency') or 'USD', 'saldo': ac[0].get('balance')}
+        cache[h] = (time.time(), info)
+        return info, None
+
+    def num(v, d, lo, hi):
+        try:
+            return max(lo, min(hi, float(str(v).replace(',', '.'))))
+        except Exception:
+            return d
+
+    def pessoa_ok(v):
+        v = (v or '').strip()
+        return v if re.match(r'^[A-Za-z0-9_-]{3,40}$', v) else ''
+
+    @app.route('/api/sala-precisao/tg/status', methods=['GET'])
+    def _npr_tg():
+        p = pessoa_ok(request.args.get('pessoa'))
+        if not p:
+            return jsonify({'ok': False, 'erro': 'conta invalida'}), 400
+        con, mem = nv.membro(p, forca=request.args.get('forca') == '1')
+        return jsonify({'ok': True, 'conectado': con, 'membro': mem, 'grupo': sala.tg.cfg().get('link')})
+
+    @app.route('/api/nuvem-precisao/ligar', methods=['POST'])
+    def _npr_ligar():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        conta, cf = str(d['conta']), d.get('cfg') or {}
+        fila = cf.get('fila') if cf.get('fila') in GTOP else 'ou'
+        p = pessoa_ok(d.get('pessoa'))
+        con, mem = nv.membro(p, forca=True) if p else (False, False)
+        if not mem:
+            return jsonify({'ok': False, 'erro': 'entre no grupo do Telegram da Alpha Sinais Precisão para ligar o robô (botão do Telegram na página)', 'tg': True}), 403
+        if str(info.get('tipo')) == 'real':
+            nvp = _nivel_plano(str(d.get('token') or ''))
+            if nvp is None:
+                return jsonify({'ok': False, 'erro': 'não consegui confirmar o seu plano agora; tente de novo em instantes'}), 503
+            if nvp < 1:
+                return jsonify({'ok': False, 'erro': 'Conta real exige o plano Sinais (ou superior). Na conta demo é liberado.'}), 403
+        if not sala.ligada(fila):
+            return jsonify({'ok': False, 'erro': 'a sala %s está desligada agora' % NOMEF[fila]}), 400
+        u = nv.cfg(conta)
+        if u.get('abertos'):
+            return jsonify({'ok': False, 'erro': 'ainda tem contrato aberto; espere alguns segundos'}), 400
+        gm = min(GTOP[fila], int(sala.filas[fila].cfg()['gmax']))
+        G = int(num(cf.get('G'), gm, 0, gm))
+        u.update({'conta': conta, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'pessoa': p, 'parado': '', 't_lig': int(time.time()),
+                  'fila': fila, 'lado': cf.get('lado') if cf.get('lado') in ('os2', 'over', 'under') else 'os2', 'base': num(cf.get('E'), 1, 0.35, 5000), 'G': G,
+                  'C': int(num(cf.get('C'), 1, 1, 2)), 'Gr': int(num(cf.get('Gr'), -1, -1, gm)), 'pulo': int(num(cf.get('pulo'), 0, 0, 2)),
+                  'trava': int(num(cf.get('tv'), 0, 0, 90)), 'tp': num(cf.get('W'), 0, 0, 1000000), 'sl': num(cf.get('L'), 0, 0, 1000000),
+                  'nsin': int(num(cf.get('n'), 0, 0, 500)), 'cFim': 'parar' if cf.get('cFim') == 'parar' else 'reset', 'travaOn': False,
+                  'sessao': {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0, 'ini': int(time.time())}, 'ciclo': {}, 'abertos': [], 'erros': 0,
+                  'pm': u.get('pm') or {}})
+        if not (u['sl'] > 0):
+            return jsonify({'ok': False, 'erro': 'coloque um limite de perda antes de ligar'}), 400
+        nv.salva(conta, u)
+        nv.liga(conta, True)
+        L = nv.lista()
+        if conta not in L:
+            L.append(conta)
+            nv.kv.jset(P + 'lista', L)
+        nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 ROBÔ LIGADO · %s · conta %s · entrada $%.2f · %s · meta $%.2f · limite $%.2f%s' % (
+            NOMEF[fila], info['tipo'].upper(), u['base'], ('até G%d' % G) if G else 'sem gale', u['tp'], u['sl'], (' · %d sinais' % u['nsin']) if u['nsin'] else '')})
+        return jsonify({'ok': True, 'cfg': {k: v for k, v in u.items() if k != 'tok'}})
+
+    @app.route('/api/nuvem-precisao/desligar', methods=['POST'])
+    def _npr_desligar():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        nv.para(str(d['conta']), 'desligado por você' + (' (a entrada aberta termina normalmente)' if nv.cfg(str(d['conta'])).get('abertos') else ''))
+        return jsonify({'ok': True})
+
+    @app.route('/api/nuvem-precisao/limpar', methods=['POST'])
+    def _npr_limpar():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        conta = str(d['conta'])
+        nv.kv.jset(P + 'ops:' + conta, [], ex=86400 * 30)
+        if not nv.ligado(conta):
+            with nv.trava(conta):
+                u = nv.cfg(conta)
+                if u:
+                    u['sessao'], u['parado'] = {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0, 'ini': int(time.time())}, ''
+                    nv.salva(conta, u)
+        return jsonify({'ok': True})
+
+    @app.route('/api/nuvem-precisao/estado', methods=['POST'])
+    def _npr_estado():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        conta = str(d['conta'])
+        u = nv.cfg(conta)
+        if u:
+            u['ligado'] = nv.ligado(conta)
+        try:
+            n = max(1, min(300, int(d.get('n') or 60)))
+        except Exception:
+            n = 60
+        return jsonify({'ok': True, 'versao': VERSAO, 'cfg': {k: v for k, v in u.items() if k != 'tok'} if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:n],
+                        'saldo': info.get('saldo'), 'tipo': info.get('tipo')})
+
+    log('%s registrada' % VERSAO)
+    return nv

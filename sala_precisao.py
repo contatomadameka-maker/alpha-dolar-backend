@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V5'  # V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V6'  # V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -46,6 +46,7 @@ CFG0 = {'ou': {'gmax': 2, 'confirma': 3, 'pausa': 300, 'mercados': MERC},
         'df': {'gmax': 1, 'confirma': 3, 'pausa': 300, 'mercados': MERC},
         'sd': {'gmax': 3, 'confirma': 4, 'pausa': 300, 'mercados': MERC}}
 TICKS = {s: deque(maxlen=60) for s in MERC}
+HOOKS = []   # V6: funções chamadas com cada evento do sinal (o robô na nuvem escuta aqui)
 ULTQ = {}
 PIP = {'R_10': 3, 'R_25': 3, 'R_50': 4, 'R_75': 4, 'R_100': 2}
 EST = {'pausa': False, 'ws': '', 'ticks': 0, 'con': 0}
@@ -67,6 +68,14 @@ def escada(gmax, r):
         st.append(s)
         perda += s
     return st
+
+
+def emite(ev):
+    for h in list(HOOKS):
+        try:
+            h(ev)
+        except Exception as e:
+            log('hook', e)
 
 
 class Fila(object):
@@ -138,6 +147,8 @@ class Fila(object):
         if st['fase'] == 'atencao':
             if self.T['contra'][st['lado']](d):
                 st.update({'fase': 'entrada', 'passo': 0, 't_conf': int(ep), 'passos': [], 'conf': {'ep': int(ep), 'q': q}})
+                st['k'] = '%s:%s:%s' % (self.tipo, sym, int(ep))
+                emite({'ev': 'entra', 'tipo': self.tipo, 'k': st['k'], 'g': 0, 'sym': sym, 'lado': st['lado'], 'gmax': c['gmax'], 't': time.time()})
                 self.sala.tg.sinal(self.tipo, st, c)
             else:
                 h = self.dia()
@@ -150,6 +161,9 @@ class Fila(object):
         if st['fase'] == 'entrada':
             g, ok = st['passo'], self.T['lados'][st['lado']](d)
             st['passos'].append({'g': g, 'ep': int(ep), 'd': ({1: '▲', 0: '▼', -1: '='}.get(d, d) if self.T.get('campo') == 'up' else d), 'q': q})
+            emite({'ev': 'res', 'tipo': self.tipo, 'k': st.get('k'), 'g': g, 'ok': bool(ok), 'fim': bool(ok or g >= c['gmax']), 'sym': sym, 'd': st['passos'][-1]['d'], 't': time.time()})
+            if not ok and g < c['gmax']:
+                emite({'ev': 'entra', 'tipo': self.tipo, 'k': st.get('k'), 'g': g + 1, 'sym': sym, 'lado': st['lado'], 'gmax': c['gmax'], 't': time.time()})
             if ok or g >= c['gmax']:
                 self.fecha(ok, c)
             else:

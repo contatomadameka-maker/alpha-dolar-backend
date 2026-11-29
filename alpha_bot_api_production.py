@@ -4089,7 +4089,12 @@ except Exception as _e_nvi:
 # SALA-PRECISAO-V1: Sala de Sinais Precisao (Over 2 / Under 7), separada da sala de Par/Impar
 try:
     from sala_precisao import register_sala_precisao
-    register_sala_precisao(app)
+    _spr = register_sala_precisao(app)
+    try:   # NUVEM-PRECISAO-V1: robo na nuvem da Sala Precisao
+        from nuvem_precisao import register_nuvem_precisao
+        register_nuvem_precisao(app, _spr)
+    except Exception as _e_npr:
+        print('[Nuvem Precisao] nao registrou:', _e_npr)
 except Exception as _e_spr:
     print('[Sala Precisao] nao registrou:', _e_spr)
 
