@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""NUVEM-PRECISAO-V1 — robô na nuvem da Sala Precisão (Over/Under, Differs, Sobe/Desce).
+"""NUVEM-PRECISAO-V2 — cada sala (Over/Under, Differs, Sobe/Desce) é um robô independente na mesma conta: config, meta, stop e recuperação próprios.
+NUVEM-PRECISAO-V1 — robô na nuvem da Sala Precisão (Over/Under, Differs, Sobe/Desce).
 
 - Escuta os eventos da sala (sala_precisao.HOOKS) no mesmo processo que lê os ticks: entra no tick que a sala julga
   (SG no tick seguinte à confirmação, gales nos seguintes), com a conta Deriv da pessoa (token + OTP).
@@ -17,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V1'
+VERSAO = 'NUVEM-PRECISAO-V2'
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797}
@@ -86,7 +87,7 @@ class Trabalhador(object):
                 if self.c is None or self.c.tok != u.get('tok'):
                     if self.c:
                         self.c.fecha()
-                    self.c = Conexao(u.get('tok', ''), self.conta)
+                    self.c = Conexao(u.get('tok', ''), u.get('conta') or self.conta.split(':')[0])   # V2: self.conta = 'conta:fila'
                 if job:
                     self.compra(u, job)
                 else:
@@ -243,6 +244,9 @@ class Nuvem(object):
         self.kv.jset(k, L[:300], ex=86400 * 30)
 
     def para(self, conta, motivo):
+        fl = conta.split(':')[1] if ':' in conta else ''
+        if fl in NOMEF and NOMEF[fl] not in motivo:
+            motivo = '%s · robô %s' % (motivo, NOMEF[fl])   # V2: diz qual dos robôs parou
         self.liga(conta, False)
         with self.trava(conta):
             u = self.cfg(conta)
@@ -250,6 +254,32 @@ class Nuvem(object):
             self.salva(conta, u)
         self.op_log(conta, {'t': int(time.time()), 'aviso': motivo})
         log('%s…%s parado: %s' % (conta[:3], conta[-3:], motivo))
+
+    def migra(self):
+        """V2: robôs ligados no V1 (chave = conta) passam para a chave conta:fila"""
+        try:
+            L, novo, mudou = self.lista(), [], False
+            for c in L:
+                if ':' in c:
+                    novo.append(c); continue
+                u = self.cfg(c)
+                fl = u.get('fila') if u.get('fila') in GTOP else None
+                if not fl:
+                    mudou = True; continue
+                uk = c + ':' + fl
+                if not self.cfg(uk):
+                    self.kv.jset(P + 'u:' + uk, u, ex=86400 * 30)
+                    self.kv.jset(P + 'ops:' + uk, self.kv.jget(P + 'ops:' + c, []) or [], ex=86400 * 30)
+                    self.liga(uk, self.ligado(c))
+                self.liga(c, False)
+                if uk not in novo:
+                    novo.append(uk)
+                mudou = True
+            if mudou:
+                self.kv.jset(P + 'lista', novo)
+                log('migrou para conta:fila', len(novo))
+        except Exception as e:
+            log('migra', e)
 
     def trabalhador(self, conta):
         t = self.trab.get(conta)
@@ -407,6 +437,7 @@ def register_nuvem_precisao(app, sala):
     from flask import request, jsonify
     import re
     nv = Nuvem(sala)
+    nv.migra()
     SP.HOOKS.append(nv.evento)
     threading.Thread(target=nv.vigia, daemon=True).start()
     cache = {}
@@ -437,6 +468,22 @@ def register_nuvem_precisao(app, sala):
         except Exception:
             return d
 
+    def unidade(d, cf=None):
+        """V2: cada sala é um robô: chave conta:fila"""
+        fl = (cf or {}).get('fila') or d.get('fila')
+        fl = fl if fl in GTOP else 'ou'
+        return str(d['conta']) + ':' + fl, fl
+
+    def resumo(conta):
+        out = {}
+        for fl in GTOP:
+            u = nv.cfg(conta + ':' + fl)
+            if u:
+                s = u.get('sessao') or {}
+                out[fl] = {'ligado': nv.ligado(conta + ':' + fl), 'pl': s.get('pl', 0), 'sinais': s.get('sinais', 0), 'w': s.get('w', 0), 'l': s.get('l', 0),
+                           'parado': u.get('parado') or '', 't_parou': u.get('t_parou'), 'abertos': len(u.get('abertos') or [])}
+        return out
+
     def pessoa_ok(v):
         v = (v or '').strip()
         return v if re.match(r'^[A-Za-z0-9_-]{3,40}$', v) else ''
@@ -455,8 +502,9 @@ def register_nuvem_precisao(app, sala):
         info, err = dono(d)
         if err:
             return jsonify({'ok': False, 'erro': err}), 403
-        conta, cf = str(d['conta']), d.get('cfg') or {}
-        fila = cf.get('fila') if cf.get('fila') in GTOP else 'ou'
+        cf = d.get('cfg') or {}
+        conta, fila = unidade(d, cf)
+        cdr = str(d['conta'])
         p = pessoa_ok(d.get('pessoa'))
         con, mem = nv.membro(p, forca=True) if p else (False, False)
         if not mem:
@@ -474,7 +522,7 @@ def register_nuvem_precisao(app, sala):
             return jsonify({'ok': False, 'erro': 'ainda tem contrato aberto; espere alguns segundos'}), 400
         gm = min(GTOP[fila], int(sala.filas[fila].cfg()['gmax']))
         G = int(num(cf.get('G'), gm, 0, gm))
-        u.update({'conta': conta, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'pessoa': p, 'parado': '', 't_lig': int(time.time()),
+        u.update({'conta': cdr, 'fila_uk': conta, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'pessoa': p, 'parado': '', 't_lig': int(time.time()),
                   'fila': fila, 'lado': cf.get('lado') if cf.get('lado') in ('os2', 'over', 'under') else 'os2', 'base': num(cf.get('E'), 1, 0.35, 5000), 'G': G,
                   'C': int(num(cf.get('C'), 1, 1, 2)), 'Gr': int(num(cf.get('Gr'), -1, -1, gm)), 'pulo': int(num(cf.get('pulo'), 0, 0, 2)),
                   'trava': int(num(cf.get('tv'), 0, 0, 90)), 'tp': num(cf.get('W'), 0, 0, 1000000), 'sl': num(cf.get('L'), 0, 0, 1000000),
@@ -489,8 +537,8 @@ def register_nuvem_precisao(app, sala):
         if conta not in L:
             L.append(conta)
             nv.kv.jset(P + 'lista', L)
-        nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 ROBÔ LIGADO · %s · conta %s · entrada $%.2f · %s · meta $%.2f · limite $%.2f%s' % (
-            NOMEF[fila], info['tipo'].upper(), u['base'], ('até G%d' % G) if G else 'sem gale', u['tp'], u['sl'], (' · %d sinais' % u['nsin']) if u['nsin'] else '')})
+        nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 ROBÔ %s LIGADO · %s · conta %s · entrada $%.2f · %s · meta $%.2f · limite $%.2f%s' % (
+            NOMEF[fila].upper(), NOMEF[fila], info['tipo'].upper(), u['base'], ('até G%d' % G) if G else 'sem gale', u['tp'], u['sl'], (' · %d sinais' % u['nsin']) if u['nsin'] else '')})
         return jsonify({'ok': True, 'cfg': {k: v for k, v in u.items() if k != 'tok'}})
 
     @app.route('/api/nuvem-precisao/desligar', methods=['POST'])
@@ -499,7 +547,8 @@ def register_nuvem_precisao(app, sala):
         info, err = dono(d)
         if err:
             return jsonify({'ok': False, 'erro': err}), 403
-        nv.para(str(d['conta']), 'desligado por você' + (' (a entrada aberta termina normalmente)' if nv.cfg(str(d['conta'])).get('abertos') else ''))
+        uk, _fl = unidade(d)
+        nv.para(uk, 'desligado por você' + (' (a entrada aberta termina normalmente)' if nv.cfg(uk).get('abertos') else ''))
         return jsonify({'ok': True})
 
     @app.route('/api/nuvem-precisao/limpar', methods=['POST'])
@@ -508,7 +557,7 @@ def register_nuvem_precisao(app, sala):
         info, err = dono(d)
         if err:
             return jsonify({'ok': False, 'erro': err}), 403
-        conta = str(d['conta'])
+        conta, _fl = unidade(d)
         nv.kv.jset(P + 'ops:' + conta, [], ex=86400 * 30)
         if not nv.ligado(conta):
             with nv.trava(conta):
@@ -524,7 +573,7 @@ def register_nuvem_precisao(app, sala):
         info, err = dono(d)
         if err:
             return jsonify({'ok': False, 'erro': err}), 403
-        conta = str(d['conta'])
+        conta, _fl = unidade(d)
         u = nv.cfg(conta)
         if u:
             u['ligado'] = nv.ligado(conta)
@@ -533,7 +582,7 @@ def register_nuvem_precisao(app, sala):
         except Exception:
             n = 60
         return jsonify({'ok': True, 'versao': VERSAO, 'cfg': {k: v for k, v in u.items() if k != 'tok'} if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:n],
-                        'saldo': info.get('saldo'), 'tipo': info.get('tipo')})
+                        'saldo': info.get('saldo'), 'tipo': info.get('tipo'), 'todas': resumo(str(d['conta']))})
 
     log('%s registrada' % VERSAO)
     return nv

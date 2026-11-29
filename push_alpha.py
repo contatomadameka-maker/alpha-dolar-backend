@@ -287,7 +287,7 @@ def enfileira(alvos, titulo, corpo, url='/', tag='alpha', ttl=300, urg='normal',
 
 def avisar_conta(conta, tipo, rid, titulo, corpo, url, tag, chave=None, seg=90):
     """tipo: 'fim' (parou) ou 'res' (cada operação) · só para quem é dono da conta"""
-    conta = str(conta or '')
+    conta = str(conta or '').split(':')[0]   # PUSH-PRECISAO-V2: robos da Sala Precisao usam conta:fila
     if not conta:
         return 0
     alvos = []
