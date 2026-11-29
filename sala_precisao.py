@@ -14,7 +14,7 @@ Rotas: GET /api/admin/sala-precisao/status · POST ligar|desligar|config · GET 
        GET /api/sala-precisao/agora (público: o sinal da vez, para o robô e a página)
 Admin: cabeçalho X-Admin-Token (ou ?senha=) = ADMIN_SENHA.
 """
-import os, json, time, math, uuid, threading, atexit
+import os, json, time, math, uuid, threading, atexit, queue
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V3'  # V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V5'  # V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -47,6 +47,7 @@ CFG0 = {'ou': {'gmax': 2, 'confirma': 3, 'pausa': 300, 'mercados': MERC},
         'sd': {'gmax': 3, 'confirma': 4, 'pausa': 300, 'mercados': MERC}}
 TICKS = {s: deque(maxlen=60) for s in MERC}
 ULTQ = {}
+PIP = {'R_10': 3, 'R_25': 3, 'R_50': 4, 'R_75': 4, 'R_100': 2}
 EST = {'pausa': False, 'ws': '', 'ticks': 0, 'con': 0}
 
 
@@ -109,7 +110,7 @@ class Fila(object):
         self.kv.jset(self.k + 'snap', s, ex=600)
 
     # ---------- motor ----------
-    def novo_tick(self, sym, ep, d, up=None):
+    def novo_tick(self, sym, ep, d, up=None, q=None):
         if self.T.get('campo') == 'up':   # V3: Sobe/Desce olha a direção do preço
             if up is None:
                 return
@@ -128,7 +129,7 @@ class Fila(object):
                 n = self.runs.get((sym, lado), 0) + 1 if contra(d) else 0
                 self.runs[(sym, lado)] = n
                 if n == c['confirma'] - 1:
-                    self.st = {'fase': 'atencao', 'sym': sym, 'lado': lado, 't0': int(ep), 'dig': [d]}
+                    self.st = {'fase': 'atencao', 'sym': sym, 'lado': lado, 't0': int(ep), 'dig': [d], 'pre': [x for x in list(TICKS[sym])[-(c['confirma'] - 1):]]}
                     self.snap()
                     return
             return
@@ -136,7 +137,8 @@ class Fila(object):
             return
         if st['fase'] == 'atencao':
             if self.T['contra'][st['lado']](d):
-                st.update({'fase': 'entrada', 'passo': 0, 't_conf': int(ep), 'passos': []})
+                st.update({'fase': 'entrada', 'passo': 0, 't_conf': int(ep), 'passos': [], 'conf': {'ep': int(ep), 'q': q}})
+                self.sala.tg.sinal(self.tipo, st, c)
             else:
                 h = self.dia()
                 h['abort'] += 1
@@ -147,11 +149,12 @@ class Fila(object):
             return
         if st['fase'] == 'entrada':
             g, ok = st['passo'], self.T['lados'][st['lado']](d)
-            st['passos'].append({'g': g, 'ep': int(ep), 'd': ({1: '▲', 0: '▼', -1: '='}.get(d, d) if self.T.get('campo') == 'up' else d)})
+            st['passos'].append({'g': g, 'ep': int(ep), 'd': ({1: '▲', 0: '▼', -1: '='}.get(d, d) if self.T.get('campo') == 'up' else d), 'q': q})
             if ok or g >= c['gmax']:
                 self.fecha(ok, c)
             else:
                 st['passo'] = g + 1
+                self.sala.tg.sinal(self.tipo, st, c)
                 self.snap()
 
     def fecha(self, ganhou, c):
@@ -167,13 +170,160 @@ class Fila(object):
             h['loss'] += 1
         h['un'] = round(h['un'] + un, 3)
         h['ciclos'].insert(0, {'t': st.get('t_conf') or int(time.time()), 'sym': st['sym'], 'lado': st['lado'], 'res': 'win' if ganhou else 'loss',
-                               'passo': p, 'dig': [x['d'] for x in st['passos']], 'un': un, 'passos': st['passos'], 'gmax': c['gmax']})
+                               'passo': p, 'dig': [x['d'] for x in st['passos']], 'un': un, 'passos': st['passos'], 'gmax': c['gmax'],
+                               'pre': [{'ep': x[0], 'q': x[2] if len(x) > 2 else None} for x in (st.get('pre') or [])], 'conf': st.get('conf')})
         h['ciclos'] = h['ciclos'][:1000]
         self.salva_dia()
         self.st = {'fase': 'pausa', 'ate': time.time() + c['pausa'], 'ult': {'sym': st['sym'], 'lado': st['lado'], 'res': 'win' if ganhou else 'loss', 'passo': p,
                                                                              'dig': [x['d'] for x in st['passos']], 't': int(time.time())}}
         self.snap()
         log('%s %s %s %s' % (self.tipo, st['sym'], st['lado'], ('WIN G%d' % p) if ganhou else 'LOSS'))
+        self.sala.tg.sinal(self.tipo, st, c, fim=ganhou, placar={'win': h['win'], 'loss': h['loss']})
+
+
+# ---------- SALA-PRECISAO-V5: Telegram (grupo com tópicos; usa o mesmo bot da sala de Par/Ímpar) ----------
+TG0 = {'chat': -1005963044454, 'top': {'ou': 2, 'df': 3, 'sd': 4, 'av': 5}, 'link': 'https://t.me/+p6UQTtUJ5wg0YmIx',
+       'pagina': 'https://alphadolar.online/sala-precisao-amostra.html'}
+CAB = {'ou': '⇅ OVER / UNDER', 'df': '≠ DIFFERS', 'sd': '↗ SOBE / DESCE'}
+PLACAR_H = ('10:30', '14:30', '18:30', '22:30')
+
+
+def _tg_call(metodo, dados):
+    try:
+        from sala_digitos import _tg_raw
+    except Exception:
+        from backend.sala_digitos import _tg_raw   # noqa
+    return _tg_raw(metodo, dados)
+
+
+class Tele(object):
+    """fila de envio própria (o Telegram nunca atrasa a leitura dos ticks)"""
+
+    def __init__(self, kv):
+        self.kv, self.q, self.ids, self.th, self.erro = kv, queue.Queue(maxsize=600), {}, None, ''
+
+    def cfg(self):
+        c = dict(TG0)
+        c.update(self.kv.jget(P + 'tg') or {})
+        return c
+
+    def ligado(self, tipo):
+        return self.kv.get(P + tipo + ':tg') != '0'
+
+    def _vai(self, job):
+        if self.th is None or not self.th.is_alive():
+            self.th = threading.Thread(target=self._roda, daemon=True)
+            self.th.start()
+        try:
+            self.q.put_nowait(job)
+        except queue.Full:
+            pass
+
+    def _roda(self):
+        while not EST['pausa']:
+            try:
+                job = self.q.get(timeout=5)
+            except queue.Empty:
+                continue
+            try:
+                self._faz(job)
+            except Exception as e:
+                self.erro = str(e)[:200]
+                log('telegram', e)
+
+    def _faz(self, job):
+        c = self.cfg()
+        tipo, chave, txt = job.get('tipo'), job.get('chave'), job.get('txt')
+        d = {'chat_id': c['chat'], 'text': txt, 'parse_mode': 'HTML', 'disable_web_page_preview': True}
+        if job['op'] == 'manda':
+            d['message_thread_id'] = c['top'].get(tipo)
+            if job.get('botao', True):
+                d['reply_markup'] = {'inline_keyboard': [[{'text': '📺 Ver ao vivo · Alpha Sinais Precisão', 'url': c['pagina']}]]}
+            for tent in range(3):
+                ok, erro, j = _tg_call('sendMessage', d)
+                if ok:
+                    if chave:
+                        self.ids[chave] = (j.get('result') or {}).get('message_id')
+                        if len(self.ids) > 200:
+                            for k in list(self.ids)[:100]:
+                                self.ids.pop(k, None)
+                    self.erro = ''
+                    return
+                self.erro = erro
+                if 'retry after' in str(erro).lower() or 'too many' in str(erro).lower():
+                    time.sleep(3 + tent * 3)
+                else:
+                    return
+        elif job['op'] == 'edita':
+            mid = self.ids.get(chave)
+            if not mid:
+                return
+            d['message_id'] = mid
+            d['reply_markup'] = {'inline_keyboard': [[{'text': '📺 Ver ao vivo · Alpha Sinais Precisão', 'url': c['pagina']}]]}
+            ok, erro, j = _tg_call('editMessageText', d)
+            if not ok and 'not modified' not in str(erro):
+                self.erro = erro
+                if 'retry after' in str(erro).lower():
+                    time.sleep(3)
+                    _tg_call('editMessageText', d)
+
+    @staticmethod
+    def texto(tipo, st, c, fim=None):
+        lado, ps = st['lado'], st.get('passos') or []
+        lf = {'SOBE': 'SOBE ▲', 'DESCE': 'DESCE ▼'}.get(lado, lado)
+        hh = datetime.fromtimestamp(st.get('t_conf') or time.time(), BRT).strftime('%H:%M:%S')
+        L = []
+        if fim is True:
+            p = len(ps) - 1
+            L.append('✅ <b>WIN %s</b> ✅' % ('DE PRIMEIRA (SG)' if p == 0 else 'NO %dº GALE (G%d)' % (p, p)))
+        elif fim is False:
+            L.append('❌ <b>LOSS</b> ❌')
+        else:
+            L.append('🎯 <b>SINAL CONFIRMADO</b>')
+        L += ['', '<b>%s · ALPHA SINAIS PRECISÃO</b>' % CAB[tipo], '📊 Mercado: <b>%s</b>' % NOME.get(st['sym'], st['sym']),
+              '🎯 Entrada: <b>%s</b> · 1 tick' % lf, '🔁 Até %s' % (('G%d' % c['gmax']) if c['gmax'] else 'sem gale'), '⏰ %s' % hh]
+        if ps:
+            L.append('')
+            for x in ps:
+                ok = TIPOS[tipo]['lados'][lado]({'▲': 1, '▼': 0, '=': -1}.get(x['d'], x['d']) if tipo == 'sd' else x['d'])
+                L.append('%s: %s → %s %s' % ('SG' if x['g'] == 0 else 'G%d' % x['g'], lf, x['d'], '✅' if ok else '❌'))
+        if fim is None:
+            g = len(ps)
+            L.append('')
+            L.append('➡️ Faça %s agora' % ('a entrada' if g == 0 else 'o G%d' % g))
+        return '\n'.join(L)
+
+    def sinal(self, tipo, st, c, fim=None, placar=None):
+        if not self.ligado(tipo):
+            return
+        chave = '%s:%s:%s' % (tipo, st.get('t_conf'), st.get('sym'))
+        txt = self.texto(tipo, st, c, fim)
+        if fim is not None and placar:
+            n = placar['win'] + placar['loss']
+            txt += '\n\n📊 Hoje: %d WIN · %d LOSS%s' % (placar['win'], placar['loss'], (' · %.1f%%' % (placar['win'] * 100.0 / n)).replace('.', ',') if n else '')
+        self._vai({'op': 'manda' if (fim is None and not st.get('passos')) else 'edita', 'tipo': tipo, 'chave': chave, 'txt': txt})
+
+    def aviso(self, txt, botao=False):
+        self._vai({'op': 'manda', 'tipo': 'av', 'chave': None, 'txt': txt, 'botao': botao})
+
+    def placar(self, sala):
+        agora = datetime.now(BRT)
+        hm = agora.strftime('%H:%M')
+        if hm not in PLACAR_H or not any(self.ligado(t) and sala.ligada(t) for t in TIPOS):
+            return
+        if not self.kv.setnx(P + 'tgpl:' + agora.strftime('%Y-%m-%d ') + hm, '1', 7200):
+            return
+        L = ['📊 <b>PLACAR DE HOJE · ALPHA SINAIS PRECISÃO</b>', '']
+        for t in TIPOS:
+            h = self.kv.jget(P + t + ':dia:' + agora.strftime('%Y-%m-%d')) or {}
+            n = h.get('win', 0) + h.get('loss', 0)
+            if not n:
+                continue
+            L.append('%s: <b>%d WIN · %d LOSS</b> (%s%%) · %s' % (CAB[t], h['win'], h['loss'], ('%.1f' % (h['win'] * 100.0 / n)).replace('.', ','),
+                                                               ' / '.join(str(x) for x in (h.get('gale') or [])[:sala.filas[t].cfg()['gmax'] + 1])))
+        if len(L) > 2:
+            L += ['', 'Índices sintéticos são sorteados: resultado passado não garante o próximo. Use stop.']
+            self.aviso('\n'.join(L), botao=True)
 
 
 class Sala(object):
@@ -183,6 +333,7 @@ class Sala(object):
         self.pid = None
         self.lock = threading.Lock()
         self.filas = {t: Fila(self, t) for t in TIPOS}
+        self.tg = Tele(kv)
 
     def ligada(self, tipo='ou'):
         return self.kv.get(P + tipo + ':on') == '1'
@@ -237,6 +388,10 @@ class Sala(object):
                         if not self.alguma() or not self.sou_lider():
                             break
                         self.kv.set(P + 'hb', str(int(time.time())), ex=60)
+                        try:
+                            self.tg.placar(self)
+                        except Exception as e:
+                            log('placar', e)
                     if time.time() - sem > 45:
                         raise Exception('nenhum tick em 45 s')
                     try:
@@ -257,18 +412,19 @@ class Sala(object):
                     T = TICKS[sym]
                     if T and T[-1][0] >= ep:
                         continue
-                    dec = int(t.get('pip_size') or 2)
+                    dec = int(t.get('pip_size') or PIP.get(sym, 2))
                     q = float(t['quote'])
-                    d = int(('%.*f' % (dec, q))[-1])
+                    qs = '%.*f' % (dec, q)
+                    d = int(qs[-1])
                     q0 = ULTQ.get(sym)
                     ULTQ[sym] = q
                     up = None if q0 is None else (1 if q > q0 else 0 if q < q0 else -1)
-                    T.append((ep, d))
+                    T.append((ep, d, qs))
                     EST['ticks'] += 1
                     for tipo, f in self.filas.items():
                         if self.ligada(tipo):
                             try:
-                                f.novo_tick(sym, ep, d, up)
+                                f.novo_tick(sym, ep, d, up, qs)
                             except Exception as e:
                                 log('motor', tipo, e)
             except Exception as e:
@@ -354,6 +510,8 @@ def register_sala_precisao(app):
         tipo = tipo_req()
         kv.set(P + tipo + ':on', '1')
         sala.garante()
+        if sala.tg.ligado(tipo):
+            sala.tg.aviso('🟢 <b>%s</b> ligada · Alpha Sinais Precisão\nOs sinais saem no tópico %s.' % (CAB[tipo], CAB[tipo]))
         log('%s ligada' % tipo)
         return jsonify({'ok': True, 'ligada': True})
 
@@ -363,6 +521,8 @@ def register_sala_precisao(app):
             return negado()
         tipo = tipo_req()
         kv.set(P + tipo + ':on', '0')
+        if sala.tg.ligado(tipo):
+            sala.tg.aviso('⏸ <b>%s</b> pausada por agora · Alpha Sinais Precisão' % CAB[tipo])
         f = sala.filas[tipo]
         f.st, f.runs = {'fase': 'busca'}, {}
         kv.jset(P + tipo + ':snap', {'fase': 'desligada', 't': int(time.time())}, ex=600)
@@ -468,6 +628,23 @@ def register_sala_precisao(app):
                         'depois_loss': {k: fecha(v) for k, v in depois.items()}, 'mercado': {k: fecha(v) for k, v in sorted(merc.items())},
                         'lado': {k: fecha(v) for k, v in sorted(lado.items())}})
 
+    @app.route('/api/admin/sala-precisao/telegram', methods=['GET', 'POST'])
+    def _spr_tg():   # SALA-PRECISAO-V5
+        if not ok_admin():
+            return negado()
+        if request.method == 'POST':
+            d = request.get_json(silent=True) or {}
+            tipo, ac = d.get('tipo') if d.get('tipo') in TIPOS else 'ou', d.get('acao')
+            if ac in ('liga', 'desliga'):
+                kv.set(P + tipo + ':tg', '1' if ac == 'liga' else '0')
+            elif ac == 'teste':
+                c = sala.tg.cfg()
+                ok, erro, j = _tg_call('sendMessage', {'chat_id': c['chat'], 'message_thread_id': c['top'].get(tipo), 'parse_mode': 'HTML',
+                                                       'text': '🧪 <b>Teste</b> · %s · Alpha Sinais Precisão\nSe esta mensagem apareceu neste tópico, o robô consegue postar aqui.' % CAB.get(tipo, tipo)})
+                return jsonify({'ok': ok, 'erro': erro})
+        c = sala.tg.cfg()
+        return jsonify({'ok': True, 'cfg': c, 'tg': {k: sala.tg.ligado(k) for k in TIPOS}, 'erro': sala.tg.erro})
+
     @app.route('/api/sala-precisao/agora', methods=['GET'])
     def _spr_agora():
         tipo = tipo_req()
@@ -475,7 +652,10 @@ def register_sala_precisao(app):
         if not sala.ligada(tipo):
             s = {'fase': 'desligada'}
         r = resumo(tipo, hoje_str()) or {'win': 0, 'loss': 0, 'gale': [0, 0, 0, 0], 'pct': 0.0}
-        return jsonify({'ok': True, 'tipo': tipo, 'agora': s, 'placar': {k: r.get(k) for k in ('win', 'loss', 'gale', 'pct')}})
+        h = kv.jget(P + tipo + ':dia:' + hoje_str()) or {}
+        ult = [{k: c.get(k) for k in ('t', 'sym', 'lado', 'res', 'passo', 'dig')} for c in (h.get('ciclos') or [])[:15]]
+        return jsonify({'ok': True, 'tipo': tipo, 'nome': TIPOS[tipo]['nome'], 'agora': s, 'placar': {k: r.get(k) for k in ('win', 'loss', 'gale', 'pct', 'abort')},
+                        'ult': ult, 'cfg': {k: v for k, v in sala.filas[tipo].cfg().items() if k in ('gmax', 'confirma')}, 'ligadas': {k: sala.ligada(k) for k in TIPOS}})
 
     if sala.alguma():
         sala.garante()
