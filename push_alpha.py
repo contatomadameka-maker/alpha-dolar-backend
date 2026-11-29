@@ -497,6 +497,12 @@ def _aviso_precisao(ev):   # PUSH-PRECISAO-V1: sinais e resultados da Sala Preci
         else:
             return
         alvos = [d for d in todas() if (d.get('top') or {}).get(top)]
+        try:   # PUSH-PRECISAO-V3: robo em teste: sinais so para quem esta liberado
+            NPm = sys.modules.get('nuvem_precisao') or sys.modules.get('backend.nuvem_precisao')
+            if NPm and hasattr(NPm, 'liberado'):
+                alvos = [d for d in alvos if NPm.liberado(d.get('contas') or [])]
+        except Exception as _e:
+            log('prec acesso', _e)
         if not alvos or not _uma_vez('prec|%s|%s|%s' % (top, k, g)):
             return
         es = None

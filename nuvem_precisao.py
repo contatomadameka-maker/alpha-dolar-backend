@@ -18,13 +18,31 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.3'   # V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.4'   # V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797}
 PM_LIM = {'ou': (0.15, 0.6), 'df': (0.01, 0.15), 'sd': (0.5, 1.0)}
 GTOP = {'ou': 2, 'df': 1, 'sd': 3}
 NOMEF = {'ou': 'Over / Under', 'df': 'Differs', 'sd': 'Sobe / Desce'}
+
+
+# V2.4: acesso ao robô (em teste): só as contas da lista, a não ser que o admin libere para todos.
+# Vale para TODAS as contas do mesmo login Deriv (demo e real): basta uma delas estar na lista.
+ACESSO0 = {'todos': False, 'ids': [x for x in os.environ.get('PRECISAO_LIBERADOS', 'DOT91985387').replace(' ', '').split(',') if x]}
+_KVA = {'kv': None}
+
+
+def acesso_cfg(kv=None):
+    kv = kv or _KVA['kv'] or KV()
+    _KVA['kv'] = kv
+    a = kv.jget(P + 'acesso') or {}
+    return {'todos': bool(a.get('todos', ACESSO0['todos'])), 'ids': list(a.get('ids') if a.get('ids') is not None else ACESSO0['ids'])}
+
+
+def liberado(contas, kv=None):
+    a = acesso_cfg(kv)
+    return a['todos'] or any(str(c) in a['ids'] for c in (contas or []))
 
 
 def log(*a):
@@ -521,6 +539,50 @@ def register_nuvem_precisao(app, sala):
         cache[h] = (time.time(), info)
         return info, None
 
+    cids = {}
+
+    def ids_do_token(tok):   # V2.4: todas as contas deste login (cache 10 min)
+        h = hashlib.sha256(tok.encode()).hexdigest()
+        c = cids.get(h)
+        if c and time.time() - c[0] < 600:
+            return c[1]
+        L = [str(a.get('account_id')) for a in contas_do_token(tok) if a.get('account_id')]
+        cids[h] = (time.time(), L)
+        return L
+
+    def ok_admin():
+        s = os.environ.get('ADMIN_SENHA', '')
+        return bool(s) and (request.headers.get('X-Admin-Token') or request.args.get('senha', '')) == s
+
+    @app.route('/api/nuvem-precisao/acesso', methods=['POST'])
+    def _npr_acesso():   # V2.4: a página/menu pergunta se este login pode usar o robô
+        d = request.get_json(silent=True) or {}
+        tok = str(d.get('token') or '').strip()
+        if not tok:
+            return jsonify({'ok': True, 'liberado': False})
+        try:
+            L = ids_do_token(tok)
+        except PermissionError:
+            return jsonify({'ok': False, 'erro': 'sua sessão na Deriv expirou: entre de novo'}), 401
+        except Exception as e:
+            return jsonify({'ok': False, 'erro': 'Deriv não respondeu (%s)' % str(e)[:60]}), 502
+        return jsonify({'ok': True, 'liberado': liberado(L, nv.kv)})
+
+    @app.route('/api/admin/sala-precisao/acesso', methods=['GET', 'POST'])
+    def _npr_acesso_adm():   # V2.4
+        if not ok_admin():
+            return jsonify({'ok': False, 'erro': 'sem acesso'}), 401
+        if request.method == 'POST':
+            d = request.get_json(silent=True) or {}
+            a = acesso_cfg(nv.kv)
+            if 'todos' in d:
+                a['todos'] = bool(d['todos'])
+            if 'ids' in d:
+                raw = d['ids'] if isinstance(d['ids'], list) else re.split(r'[\s,;]+', str(d['ids']))
+                a['ids'] = [x.strip().upper() for x in raw if re.match(r'^[A-Za-z]{2,4}\d{4,14}$', x.strip())][:200]
+            nv.kv.jset(P + 'acesso', a)
+        return jsonify({'ok': True, 'acesso': acesso_cfg(nv.kv)})
+
     def num(v, d, lo, hi):
         try:
             return max(lo, min(hi, float(str(v).replace(',', '.'))))
@@ -564,6 +626,11 @@ def register_nuvem_precisao(app, sala):
         cf = d.get('cfg') or {}
         conta, fila = unidade(d, cf)
         cdr = str(d['conta'])
+        try:   # V2.4: robô em teste
+            if not liberado(ids_do_token(str(d['token']).strip()), nv.kv):
+                return jsonify({'ok': False, 'erro': 'Robô em teste: ainda não liberado para esta conta.', 'bloq': True}), 403
+        except PermissionError:
+            return jsonify({'ok': False, 'erro': 'sua sessão na Deriv expirou: entre de novo'}), 403
         p = pessoa_ok(d.get('pessoa'))
         con, mem = nv.membro(p, forca=True) if p else (False, False)
         if not mem:
