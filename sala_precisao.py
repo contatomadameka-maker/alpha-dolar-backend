@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V9'  # V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V10'  # V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -682,6 +682,23 @@ def register_sala_precisao(app):
                 return jsonify({'ok': ok, 'erro': erro})
         c = sala.tg.cfg()
         return jsonify({'ok': True, 'cfg': c, 'tg': {k: sala.tg.ligado(k) for k in TIPOS}, 'erro': sala.tg.erro})
+
+    DIA_C = {}
+
+    @app.route('/api/sala-precisao/dia', methods=['GET'])
+    def _spr_dia():   # SALA-PRECISAO-V10: todos os sinais de hoje (página da Precisão e Sinais VIP de Par/Ímpar)
+        tp = request.args.get('tipo') or 'ou'
+        if tp != 'pi' and tp not in TIPOS:
+            tp = 'ou'
+        d = hoje_str()
+        c = DIA_C.get(tp)
+        if c and time.time() - c[0] < 8 and c[1] == d:
+            return jsonify(c[2])
+        h = (kv.jget('sala_dig:dia:' + d) if tp == 'pi' else kv.jget(P + tp + ':dia:' + d)) or {}
+        cic = [{k: x.get(k) for k in ('t', 'sym', 'lado', 'res', 'passo')} for x in (h.get('ciclos') or []) if x.get('res') in ('win', 'loss')]
+        r = {'ok': True, 'tipo': tp, 'dia': d, 'win': h.get('win', 0), 'loss': h.get('loss', 0), 'ciclos': cic}
+        DIA_C[tp] = (time.time(), d, r)
+        return jsonify(r)
 
     @app.route('/api/sala-precisao/agora', methods=['GET'])
     def _spr_agora():
