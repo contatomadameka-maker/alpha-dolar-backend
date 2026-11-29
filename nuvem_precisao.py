@@ -18,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.2'   # V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.3'   # V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797}
@@ -89,7 +89,16 @@ class Trabalhador(object):
                         self.c.fecha()
                     self.c = Conexao(u.get('tok', ''), u.get('conta') or self.conta.split(':')[0])   # V2: self.conta = 'conta:fila'
                 if job:
-                    self.compra(u, job)
+                    try:
+                        self.compra(u, job)
+                    except PermissionError:
+                        raise
+                    except Exception as e:   # V2.3: antes o erro sumia e o sinal ficava preso (o robô parava de entrar sem avisar)
+                        log('compra', self.conta[-6:], e)
+                        if self.c:
+                            self.c.fecha()
+                        self.perdeu_entrada(job, '⚠ %s não entrou: a conexão com a Deriv falhou (%s). O robô segue no próximo sinal.' % (
+                            'A entrada' if not job['g'] else 'O G%d' % job['g'], str(e)[:80] or type(e).__name__))
                 else:
                     self.confere()
                     if self.nv.ligado(self.conta) and time.time() - self.c.ult > 20:
@@ -102,6 +111,9 @@ class Trabalhador(object):
                     self.nv.para(self.conta, 'SUA SESSÃO NA DERIV EXPIROU: abra o Alpha Sinais Precisão e ligue o robô de novo')
             except Exception as e:
                 log('trab', self.conta[-3:], e)
+                if time.time() - getattr(self, '_aviso_t', 0) > 120 and self.nv.ligado(self.conta):   # V2.3: mostra no registro (no máx. a cada 2 min)
+                    self._aviso_t = time.time()
+                    self.nv.op_log(self.conta, {'t': int(time.time()), 'aviso': '⚠ Conexão com a Deriv com problema (%s): tentando de novo.' % (str(e)[:80] or type(e).__name__)})
                 time.sleep(1)
 
     def perdeu_entrada(self, job, motivo):
@@ -121,6 +133,9 @@ class Trabalhador(object):
     def compra(self, u, job):
         if not self.nv.ligado(self.conta):
             return
+        cc0 = u.get('ciclo') or {}
+        if cc0.get('k') != job['k'] or cc0.get('g') != job['g'] or not cc0.get('aberto'):   # V2.3: a sala já seguiu sem este passo
+            return self.nv.op_log(self.conta, {'t': int(time.time()), 'aviso': '%s cancelado: a sala já tinha seguido.' % ('O SG' if not job['g'] else 'O G%d' % job['g'])})
         lim = 0.8 if str(job['sym']).startswith('1HZ') else 1.7
         if time.time() - job['t'] > lim:
             return self.perdeu_entrada(job, '%s perdida: o servidor atrasou (o tick já tinha passado)' % ('Entrada' if not job['g'] else 'G%d' % job['g']))
@@ -157,6 +172,9 @@ class Trabalhador(object):
                     u.setdefault('pm', {})[job['fila']] = pm
             except Exception:
                 pass
+            cc1 = u.get('ciclo') or {}
+            if cc1.get('k') == job['k'] and cc1.get('g') == job['g']:
+                cc1['comprou'] = job['g']   # V2.3: este passo foi comprado de verdade
             u.setdefault('abertos', []).append({'cid': b.get('contract_id'), 'stake': float(b.get('buy_price') or job['stake']), 'g': job['g'], 'n': job['n'],
                                                 'k': job['k'], 'sym': job['sym'], 'lado': job['lado'], 't': int(time.time())})
             self.nv.salva(self.conta, u)
@@ -357,6 +375,12 @@ class Nuvem(object):
                 for z in sorted(sv, key=lambda x: x)[:len(sv) - 30]:
                     sv.pop(z, None)
             if cc.get('k') != ev['k'] or cc.get('g') != ev['g'] or not cc.get('aberto'):
+                self.salva(conta, u)
+                return
+            if cc.get('comprou') != ev['g']:   # V2.3: a Deriv não confirmou a compra deste passo a tempo: não segue com gale às cegas
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '⚠ %s não foi confirmado pela Deriv a tempo: o robô não fez este passo e não segue os gales deste sinal.' % ('O SG' if not ev['g'] else 'O G%d' % ev['g'])})
+                u['ciclo'] = {'perdeu': True, 'perda': cc.get('perda') or 0, 'n': max(0, int(cc.get('n') or 0) - 1), 'pul': 0} if float(cc.get('perda') or 0) > 0 else {}
+                self.salva(conta, u)
                 return
             if ev['ok']:
                 u['ciclo'] = {}
@@ -384,6 +408,10 @@ class Nuvem(object):
             return
         g = int(ev['g'])
         if g == 0:
+            if cc.get('aberto') and time.time() - float(cc.get('t') or 0) > 90 and not u.get('abertos'):   # V2.3: sinal anterior sem resposta: libera
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '⚠ O sinal anterior ficou sem resposta da Deriv: liberado para seguir este sinal.'})
+                cc = {'perdeu': True, 'perda': cc.get('perda') or 0, 'n': cc.get('n') or 0, 'pul': 0} if float(cc.get('perda') or 0) > 0 else {}
+                u['ciclo'] = cc
             if cc.get('aberto'):
                 return
             if cc.get('perdeu'):
