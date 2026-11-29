@@ -18,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.4'   # V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.6'   # V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797}
@@ -43,6 +43,145 @@ def acesso_cfg(kv=None):
 def liberado(contas, kv=None):
     a = acesso_cfg(kv)
     return a['todos'] or any(str(c) in a['ids'] for c in (contas or []))
+
+
+def extrato(conta, tipo, p, pl):   # V2.5: igual aos outros robôs da nuvem (tabela operacoes do Supabase)
+    def vai():
+        try:
+            from nuvem_digitos import _nop_cliente, _nop_pct, _nop_supa
+        except Exception:
+            from backend.nuvem_digitos import _nop_cliente, _nop_pct, _nop_supa   # noqa
+        for i in range(3):
+            try:
+                cli = _nop_cliente(conta) or {}
+                bot = cli.get('bot_name') or 'sem bot'
+                real = str(tipo) == 'real'
+                st, lu = r2(float(p.get('stake') or 0)), r2(float(pl or 0))
+                L = {'contract_id': str(p.get('cid')), 'deriv_id': conta, 'cliente_id': cli.get('id'), 'bot_name': bot, 'ferramenta': 'precisao-' + str(p.get('fila') or 'x'),
+                     'conta': 'real' if real else 'demo', 'stake': st, 'lucro': lu, 'resultado': 'won' if lu > 0 else 'lost',
+                     'symbol': str(p.get('sym') or '')[:30], 'tipo': str(p.get('lado') or '')[:30], 'markup_usd': round(st * _nop_pct(bot) / 100, 4) if real else 0}
+                _nop_supa('operacoes?on_conflict=contract_id', 'POST', [L], {'Prefer': 'resolution=ignore-duplicates,return=minimal'})
+                return
+            except Exception as e:
+                log('extrato', str(e)[:150])
+                time.sleep(3 + i * 5)
+    threading.Thread(target=vai, daemon=True).start()
+
+
+def extrato_antigo(kv):   # V2.6: uma vez: contratos dos últimos 8 dias (livro Robô x Sala) entram no Extrato com a hora certa
+    if not kv.setnx(P + 'extrato_backfill:v1', str(int(time.time())), 86400 * 60):
+        return
+    def vai():
+        try:
+            from nuvem_digitos import _nop_cliente, _nop_pct, _nop_supa
+        except Exception:
+            from backend.nuvem_digitos import _nop_cliente, _nop_pct, _nop_supa   # noqa
+        tot = 0
+        for i in range(9):
+            dia = (datetime.now(BRT) - timedelta(days=i)).strftime('%Y-%m-%d')
+            L = []
+            for r in kv.jget(P + 'rxs:' + dia, []) or []:
+                if not r.get('cid') or r.get('pl') is None:
+                    continue
+                conta = str(r.get('uk') or '').split(':')[0]
+                try:
+                    cli = _nop_cliente(conta) or {}
+                    bot = cli.get('bot_name') or 'sem bot'
+                    st, lu = r2(float(r.get('stake') or 0)), r2(float(r.get('pl') or 0))
+                    L.append({'contract_id': str(r['cid']), 'deriv_id': conta, 'cliente_id': cli.get('id'), 'bot_name': bot, 'ferramenta': 'precisao-' + str(r.get('tipo') or 'x'),
+                              'conta': 'real' if r.get('real') else 'demo', 'stake': st, 'lucro': lu, 'resultado': 'won' if lu > 0 else 'lost',
+                              'symbol': str(r.get('sym') or '')[:30], 'tipo': str(r.get('lado') or '')[:30], 'markup_usd': round(st * _nop_pct(bot) / 100, 4) if r.get('real') else 0,
+                              'criado_em': datetime.fromtimestamp(int(r.get('t') or time.time()), timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')})
+                except Exception as e:
+                    log('extrato antigo', str(e)[:100])
+            for j in range(0, len(L), 100):
+                try:
+                    _nop_supa('operacoes?on_conflict=contract_id', 'POST', L[j:j + 100], {'Prefer': 'resolution=ignore-duplicates,return=minimal'})
+                    tot += len(L[j:j + 100])
+                except Exception as e:
+                    log('extrato antigo grava', str(e)[:150])
+        log('extrato antigo: %d contratos' % tot)
+    tm = threading.Timer(30, vai)
+    tm.daemon = True
+    tm.start()
+
+
+NOME_FERR = {'sinais-vip': 'Sinais VIP', 'precisao-ou': 'Precisão · Over/Under', 'precisao-df': 'Precisão · Differs', 'precisao-sd': 'Precisão · Sobe/Desce',
+             'double': 'Alpha Double', 'clique': 'Alpha Clique', 'clique2': 'Clique 2.0', 'orbita': 'Alpha Órbita', 'visao': 'Alpha Visão', 'pulso': 'Alpha Pulso', 'auto': 'Automação'}
+
+
+def _wilson(k, n, z=1.96):
+    if not n:
+        return None, None
+    p = k / float(n)
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    m = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return round(max(0, c - m) * 100, 1), round(min(1, c + m) * 100, 1)
+
+
+def noites_calc(rows, corte=12, meta=0.0, stop=0.0):
+    """V2.6: agrupa as operações por noite (de 'corte' h até 'corte' h do dia seguinte, horário de Brasília)"""
+    ops = []
+    for r in rows:
+        try:
+            s = str(r.get('criado_em') or '').replace('Z', '+00:00')
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            ops.append((dt.timestamp(), str(r.get('ferramenta') or '?'), float(r.get('lucro') or 0), str(r.get('resultado')) == 'won'))
+        except Exception:
+            continue
+    ops.sort()
+    N = {}
+    for ts, fe, pl, w in ops:
+        k = (datetime.fromtimestamp(ts, BRT) - timedelta(hours=corte)).strftime('%Y-%m-%d')
+        N.setdefault(k, []).append((ts, fe, pl, w))
+    noites, ferrs = [], set()
+    for k in sorted(N):
+        L = N[k]
+        por, cum, pico, dd, sim, fim_sim = {}, 0.0, 0.0, 0.0, None, None
+        for ts, fe, pl, w in L:
+            ferrs.add(fe)
+            b = por.setdefault(fe, {'n': 0, 'w': 0, 'pl': 0.0, 'c': 0.0, 'pk': 0.0, 'dd': 0.0})
+            b['n'] += 1; b['w'] += 1 if w else 0; b['pl'] += pl
+            b['c'] += pl; b['pk'] = max(b['pk'], b['c']); b['dd'] = min(b['dd'], b['c'] - b['pk'])
+            cum += pl; pico = max(pico, cum); dd = min(dd, cum - pico)
+            if sim is None and ((meta > 0 and cum >= meta) or (stop > 0 and cum <= -stop)):
+                sim, fim_sim = cum, ts
+        noites.append({'noite': k, 'ini': int(L[0][0]), 'fim': int(L[-1][0]), 'n': len(L), 'w': sum(1 for x in L if x[3]), 'pl': round(cum, 2), 'pico': round(pico, 2), 'queda': round(dd, 2),
+                       'sim': round(sim if sim is not None else cum, 2), 'sim_bateu': ('meta' if sim is not None and sim > 0 else 'stop' if sim is not None else None),
+                       'sim_hora': int(fim_sim) if fim_sim else None,
+                       'por': {fe: {'n': b['n'], 'w': b['w'], 'pl': round(b['pl'], 2), 'queda': round(b['dd'], 2)} for fe, b in por.items()}})
+
+    def resumo(vals, acertos=None):
+        n = len(vals)
+        pos = sum(1 for v in vals if v > 0)
+        lo, hi = _wilson(pos, n)
+        seq = mx = 0
+        for v in vals:
+            seq = seq + 1 if v <= 0 else 0
+            mx = max(mx, seq)
+        med = sum(vals) / n if n else 0
+        dp = math.sqrt(sum((v - med) ** 2 for v in vals) / (n - 1)) if n > 1 else 0
+        r = {'noites': n, 'positivas': pos, 'pct': round(pos * 100.0 / n, 1) if n else None, 'ic': [lo, hi], 'prox': round((pos + 1) * 100.0 / (n + 2), 1) if n else None,
+             'total': round(sum(vals), 2), 'media': round(med, 2), 'dp': round(dp, 2), 'pior': round(min(vals), 2) if vals else None, 'melhor': round(max(vals), 2) if vals else None,
+             'seq_neg': mx}
+        if acertos:
+            r['ops'], r['acerto_op'] = acertos[0], round(acertos[1] * 100.0 / acertos[0], 1) if acertos[0] else None
+        return r
+    tot = resumo([x['pl'] for x in noites], (sum(x['n'] for x in noites), sum(x['w'] for x in noites)))
+    tot['pico_pos'] = sum(1 for x in noites if x['pico'] > 0)
+    sim = resumo([x['sim'] for x in noites])
+    sim['metas'] = sum(1 for x in noites if x['sim_bateu'] == 'meta')
+    sim['stops'] = sum(1 for x in noites if x['sim_bateu'] == 'stop')
+    porf = {}
+    for fe in sorted(ferrs):
+        vals = [x['por'][fe]['pl'] for x in noites if fe in x['por']]
+        porf[fe] = resumo(vals, (sum(x['por'][fe]['n'] for x in noites if fe in x['por']), sum(x['por'][fe]['w'] for x in noites if fe in x['por'])))
+        porf[fe]['nome'] = NOME_FERR.get(fe, fe)
+        porf[fe]['pior_queda'] = min([x['por'][fe]['queda'] for x in noites if fe in x['por']] or [0])
+    return {'noites': noites[::-1], 'total': tot, 'sim': sim, 'por': porf, 'nomes': {fe: NOME_FERR.get(fe, fe) for fe in ferrs}}
 
 
 def log(*a):
@@ -229,6 +368,9 @@ class Trabalhador(object):
                 s['w' if pl > 0 else 'l'] += 1
                 self.nv.op_log(self.conta, {'t': int(time.time()), 'sym': p['sym'], 'lado': p['lado'], 'g': p['g'], 'stake': p['stake'], 'pl': pl, 'cid': p['cid']})
                 sala_ok = (u.get('sv') or {}).get('%s|%s' % (p.get('k'), p.get('g')))
+                if p.get('cid'):
+                    p2 = dict(p, fila=u.get('fila'))
+                    extrato(str(u.get('conta') or self.conta.split(':')[0]), u.get('tipo'), p2, pl)   # V2.5 · V2.6: com a sala
                 try:   # V2.2: Robô x Sala
                     def _ep(a):
                         try:
@@ -515,6 +657,7 @@ def register_nuvem_precisao(app, sala):
     import re
     nv = Nuvem(sala)
     nv.migra()
+    extrato_antigo(nv.kv)   # V2.6
     SP.HOOKS.append(nv.evento)
     threading.Thread(target=nv.vigia, daemon=True).start()
     cache = {}
@@ -709,6 +852,45 @@ def register_nuvem_precisao(app, sala):
             n = 60
         return jsonify({'ok': True, 'versao': VERSAO, 'cfg': {k: v for k, v in u.items() if k != 'tok'} if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:n],
                         'saldo': info.get('saldo'), 'tipo': info.get('tipo'), 'todas': resumo(str(d['conta']))})
+
+    @app.route('/api/admin/noites', methods=['GET'])
+    def _npr_noites():   # V2.6: 🌙 Noites dos robôs (Extrato do Supabase, por noite)
+        if not ok_admin():
+            return jsonify({'ok': False, 'erro': 'sem acesso'}), 401
+        try:
+            from nuvem_digitos import _nop_supa
+        except Exception:
+            from backend.nuvem_digitos import _nop_supa   # noqa
+        ids = [x for x in re.split(r'[\s,;]+', request.args.get('ids') or '') if re.match(r'^[A-Za-z]{2,4}\d{4,14}$', x)][:20]
+        if not ids:
+            return jsonify({'ok': False, 'erro': 'informe as contas (ex.: DOT123, ROT456)'}), 400
+        try:
+            dias = max(1, min(120, int(request.args.get('dias') or 30)))
+            corte = max(0, min(23, int(request.args.get('corte') or 12)))
+            meta = max(0.0, float(request.args.get('meta') or 0))
+            stop = max(0.0, float(request.args.get('stop') or 0))
+        except Exception:
+            return jsonify({'ok': False, 'erro': 'parâmetro inválido'}), 400
+        conta = request.args.get('conta') if request.args.get('conta') in ('real', 'demo') else None
+        ferr = [x for x in re.split(r'[\s,;]+', request.args.get('ferr') or '') if re.match(r'^[a-z0-9-]{2,30}$', x)]
+        desde = (datetime.now(timezone.utc) - timedelta(days=dias + 1)).strftime('%Y-%m-%dT%H:%M:%S')
+        q = 'operacoes?select=ferramenta,lucro,resultado,criado_em&deriv_id=in.(%s)&criado_em=gte.%s&order=criado_em.asc' % (','.join(ids), desde)
+        if conta:
+            q += '&conta=eq.' + conta
+        if ferr:
+            q += '&ferramenta=in.(%s)' % ','.join(ferr)
+        rows = []
+        try:
+            for off in range(0, 40000, 1000):
+                L = _nop_supa(q + '&limit=1000&offset=%d' % off) or []
+                rows.extend(L)
+                if len(L) < 1000:
+                    break
+        except Exception as e:
+            return jsonify({'ok': False, 'erro': 'Supabase: %s' % str(e)[:120]}), 502
+        r = noites_calc(rows, corte, meta, stop)
+        r.update({'ok': True, 'ops': len(rows), 'dias': dias, 'corte': corte, 'meta': meta, 'stop': stop, 'conta': conta or 'todas'})
+        return jsonify(r)
 
     @app.route('/api/admin/sala-precisao/robo-x-sala', methods=['GET'])
     def _npr_rxs():   # V2.2
