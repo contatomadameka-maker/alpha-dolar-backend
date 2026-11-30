@@ -10,6 +10,13 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+def _rota_interna(app, path, headers=None):   # INTERNO-SEM-HOOKS-V1: chama a rota direto, sem os before_request
+    from flask import request as _rq
+    with app.test_request_context(path, headers=headers or {}):
+        rv = app.view_functions[_rq.url_rule.endpoint](**(_rq.view_args or {}))
+        return app.make_response(rv).get_json(silent=True)
+
+
 BRT = timezone(timedelta(hours=-3))
 HORA = int(os.environ.get('RESUMO_HORA', '21'))
 _ENVIADO = {'dia': ''}
@@ -95,9 +102,8 @@ def montar(app, dia=None):
     # markup e custo da IA (usa as rotas do proprio servidor)
     senha = os.environ.get('ADMIN_SENHA', '')
     try:
-        with app.test_client() as c:
-            mk = c.get('/api/admin/markup-auto?date_from=%s&date_to=%s' % (d.isoformat(), d.isoformat()), headers={'X-Admin-Token': senha}).get_json(silent=True) or {}
-            mu = c.get('/api/admin/mesa-uso', headers={'X-Admin-Token': senha}).get_json(silent=True) or {}
+        mk = _rota_interna(app, '/api/admin/markup-auto?date_from=%s&date_to=%s' % (d.isoformat(), d.isoformat()), {'X-Admin-Token': senha}) or {}
+        mu = _rota_interna(app, '/api/admin/mesa-uso', {'X-Admin-Token': senha}) or {}
         L.append('\n🏦 Markup Deriv: ' + (_us(_num(mk.get('markup'))) if mk.get('ok') else 'indisponível (' + str(mk.get('erro', ''))[:60] + ')'))
         hoje = [x for x in (mu.get('dias') or []) if x.get('dia') == datetime.now(timezone.utc).strftime('%Y-%m-%d')]
         if hoje:
