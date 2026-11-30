@@ -462,6 +462,14 @@ class NuvemVisao(object):
         L = self.kv.jget(k, []) or []
         L.insert(0, reg)
         self.kv.jset(k, L[:200], ex=86400 * 30)
+        try:   # OPS-REAIS-V1: as entradas reais (com resultado) também numa lista só delas
+            if isinstance(reg, dict) and reg.get('pl') is not None and not reg.get('virt') and not reg.get('aviso'):
+                kr = P + 'opsr:' + conta
+                R = self.kv.jget(kr, []) or []
+                R.insert(0, reg)
+                self.kv.jset(kr, R[:300], ex=86400 * 30)
+        except Exception:
+            pass
 
     def dia(self, conta, pl):
         k = P + 'dia:' + conta + ':' + datetime.now(BRT).strftime('%Y-%m-%d')
@@ -1016,6 +1024,18 @@ class NuvemVisao(object):
             g['perda'], (' (perdeu os %d gales)' % (T - 1)) if T > 1 else '', sinal, abs(s['pl']))) else 'ok'
 
 
+def _ops_juntas(nv, conta, n):   # OPS-REAIS-V1: as últimas linhas + todas as entradas reais guardadas, por hora
+    L = (nv.kv.jget(P + 'ops:' + conta, []) or [])[:n]
+    R = nv.kv.jget(P + 'opsr:' + conta, []) or []
+    vistos = set(json.dumps(x, sort_keys=True) for x in L)
+    for x in R:
+        k = json.dumps(x, sort_keys=True)
+        if k not in vistos:
+            vistos.add(k); L.append(x)
+    L.sort(key=lambda x: -(x.get('t') or 0))
+    return L[:n + 300]
+
+
 def register_nuvem_visao(app):
     from flask import request, jsonify
     nv = NuvemVisao()
@@ -1216,6 +1236,7 @@ def register_nuvem_visao(app):
         conta = str(d['conta'])
         if d.get('hist'):   # V2.5: lixeira do histórico (não mexe no resultado da sessão)
             nv.kv.jset(P + 'ops:' + conta, [], ex=86400 * 30)
+            nv.kv.jset(P + 'opsr:' + conta, [], ex=86400 * 30)   # OPS-REAIS-V1
             return jsonify({'ok': True})
         if nv.ligado(conta):
             return jsonify({'ok': False, 'erro': 'encerre antes de zerar a sessão'}), 400
@@ -1256,7 +1277,7 @@ def register_nuvem_visao(app):
                 an_local = analisa(cd['c'])
             except Exception:
                 an_local = None
-        return jsonify({'ok': True, 'versao': VERSAO, 'cfg': publico(u) if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:int(num(d.get('n'), 60, 1, 200))],
+        return jsonify({'ok': True, 'versao': VERSAO, 'cfg': publico(u) if u else None, 'ops': _ops_juntas(nv, conta, int(num(d.get('n'), 60, 1, 200))),
                         'dias': nv.dias(conta), 'mk': mk, 'cd': cd.get('c') or [], 'tk': cd.get('t') or [], 'an0': an_local,
                         'plac': nv.kv.jget(P + 'plac3:' + conta, {}) or {}, 'motor': time.time() - mt < 60,
                         'robo_idade': int(time.time() - float(h)) if h else None, 'saldo': info.get('saldo'), 'agora': time.time()})

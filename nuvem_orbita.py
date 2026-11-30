@@ -146,6 +146,14 @@ class NuvemOrbita(object):
         L = self.kv.jget(k, []) or []
         L.insert(0, reg)
         self.kv.jset(k, L[:200], ex=86400 * 30)
+        try:   # OPS-REAIS-V1: as entradas reais (com resultado) também numa lista só delas
+            if isinstance(reg, dict) and reg.get('pl') is not None and not reg.get('virt') and not reg.get('aviso'):
+                kr = P + 'opsr:' + conta
+                R = self.kv.jget(kr, []) or []
+                R.insert(0, reg)
+                self.kv.jset(kr, R[:300], ex=86400 * 30)
+        except Exception:
+            pass
 
     def dia(self, conta, pl):
         k = P + 'dia:' + conta + ':' + datetime.now(BRT).strftime('%Y-%m-%d')
@@ -588,6 +596,18 @@ class NuvemOrbita(object):
         return 'ok'
 
 
+def _ops_juntas(nv, conta, n):   # OPS-REAIS-V1: as últimas linhas + todas as entradas reais guardadas, por hora
+    L = (nv.kv.jget(P + 'ops:' + conta, []) or [])[:n]
+    R = nv.kv.jget(P + 'opsr:' + conta, []) or []
+    vistos = set(json.dumps(x, sort_keys=True) for x in L)
+    for x in R:
+        k = json.dumps(x, sort_keys=True)
+        if k not in vistos:
+            vistos.add(k); L.append(x)
+    L.sort(key=lambda x: -(x.get('t') or 0))
+    return L[:n + 300]
+
+
 def register_nuvem_orbita(app):
     from flask import request, jsonify
     nv = NuvemOrbita()
@@ -727,6 +747,7 @@ def register_nuvem_orbita(app):
         conta, o = str(d['conta']), d.get('o')
         if o == 'ops':
             nv.kv.jset(P + 'ops:' + conta, [], ex=86400 * 30)
+            nv.kv.jset(P + 'opsr:' + conta, [], ex=86400 * 30)   # OPS-REAIS-V1
         elif o == 'dias':
             hoje = datetime.now(BRT).date()
             for i in range(10):
@@ -747,7 +768,7 @@ def register_nuvem_orbita(app):
             u['ligado'] = nv.ligado(conta)
         mt = float(nv.kv.get(K_MOTOR) or 0)
         h = nv.kv.get(P + 'hb:' + conta)
-        return jsonify({'ok': True, 'versao': VERSAO, 'cfg': publico(u) if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:int(num(d.get('n'), 60, 1, 200))],
+        return jsonify({'ok': True, 'versao': VERSAO, 'cfg': publico(u) if u else None, 'ops': _ops_juntas(nv, conta, int(num(d.get('n'), 60, 1, 200))),
                         'dias': nv.dias(conta), 'px': nv.kv.jget(P + 'px', {}) or {}, 'motor': time.time() - mt < 60,
                         'robo_idade': int(time.time() - float(h)) if h else None, 'saldo': info.get('saldo'),
                         'gcmp': nv.kv.jget(P + 'gcmp:' + conta, {}) or {}})
