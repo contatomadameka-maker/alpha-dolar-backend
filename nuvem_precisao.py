@@ -18,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.13'   # V2.13: o aviso de ciclo perdido entra no registro depois do resultado do último contrato · V2.12: começar depois de / recuperar depois de até 6 LOSS da sala · V2.11: trava de lucro para no primeiro LOSS sem fazer os gales · V2.10: fora do processo da sala lê o dia do Redis (sem guardar cópia) · V2.9: estatística 'depois de N LOSS' e 'LOSS seguidos' leem só a sequência W/L (antes carregavam 30 dias inteiros na memória) · V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.14'   # V2.14: resultado dos robôs por dia (demo e real) no admin · V2.13: o aviso de ciclo perdido entra no registro depois do resultado do último contrato · V2.12: começar depois de / recuperar depois de até 6 LOSS da sala · V2.11: trava de lucro para no primeiro LOSS sem fazer os gales · V2.10: fora do processo da sala lê o dia do Redis (sem guardar cópia) · V2.9: estatística 'depois de N LOSS' e 'LOSS seguidos' leem só a sequência W/L (antes carregavam 30 dias inteiros na memória) · V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797, 'o3': 0.547, 'o4': 0.83}
@@ -399,6 +399,7 @@ class Trabalhador(object):
                     if not rec['ex_ep']:
                         rec['chaves'] = sorted(q.keys())[:60]
                     self.nv.rxs(rec)
+                    self.nv.diario(u.get('fila'), u.get('tipo') == 'real', pl)   # V2.14
                 except Exception as _e:
                     log('rxs', _e)
                 if sala_ok is not None and sala_ok != (pl > 0):
@@ -492,6 +493,19 @@ class Nuvem(object):
                 log('migrou para conta:fila', len(novo))
         except Exception as e:
             log('migra', e)
+
+    def diario(self, fila, real, pl):   # V2.14: resultado dos robôs por dia, sala e conta (demo/real) — guarda 400 dias
+        try:
+            k = P + 'diario:' + datetime.now(BRT).strftime('%Y-%m-%d')
+            with self.lock:
+                D = self.kv.jget(k, {}) or {}
+                x = D.setdefault('%s|%s' % (fila, 'real' if real else 'demo'), {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0})
+                x['pl'] = round(float(x['pl']) + float(pl), 2)
+                x['n'] += 1
+                x['w' if pl > 0 else 'l'] += 1
+                self.kv.jset(k, D, ex=86400 * 400)
+        except Exception as e:
+            log('diario', e)
 
     def rxs(self, rec):   # V2.2: livro Robô x Sala (por dia, BRT)
         k = P + 'rxs:' + datetime.now(BRT).strftime('%Y-%m-%d')
@@ -985,6 +999,37 @@ def register_nuvem_precisao(app, sala):
             n = 60
         return jsonify({'ok': True, 'versao': VERSAO, 'cfg': {k: v for k, v in u.items() if k != 'tok'} if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:n],
                         'saldo': info.get('saldo'), 'tipo': info.get('tipo'), 'todas': resumo(str(d['conta']))})
+
+    @app.route('/api/admin/sala-precisao/robos-dia', methods=['GET'])
+    def _npr_robos_dia():   # V2.14: o resultado dos seus robôs por dia (demo e real separados) e o acumulado
+        if not ok_admin():
+            return jsonify({'ok': False, 'erro': 'sem acesso'}), 401
+        try:
+            n = max(1, min(120, int(request.args.get('dias') or 30)))
+        except Exception:
+            n = 30
+        hj = datetime.now(BRT).date()
+        out = []
+        for i in range(n - 1, -1, -1):
+            d = (hj - timedelta(days=i)).strftime('%Y-%m-%d')
+            D = None
+            L = nv.kv.jget(P + 'rxs:' + d)   # últimos 8 dias: o livro Robô x Sala tem todos os contratos do dia
+            if True:
+                if L:
+                    D = {}
+                    for r in L:
+                        try:
+                            x = D.setdefault('%s|%s' % (r.get('tipo'), 'real' if r.get('real') else 'demo'), {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0})
+                            pl = float(r.get('pl') or 0)
+                            x['pl'] = round(x['pl'] + pl, 2); x['n'] += 1; x['w' if pl > 0 else 'l'] += 1
+                        except Exception:
+                            pass
+                    D['_fonte'] = 'rxs'
+            if not D:
+                D = nv.kv.jget(P + 'diario:' + d)
+            if D:
+                out.append({'dia': d, 'r': D})
+        return jsonify({'ok': True, 'dias': out})
 
     @app.route('/api/admin/noites', methods=['GET'])
     def _npr_noites():   # V2.6: 🌙 Noites dos robôs (Extrato do Supabase, por noite)
