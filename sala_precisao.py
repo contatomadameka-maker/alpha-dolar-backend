@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V13'  # V13: a página da sala não lê mais o dia inteiro a cada consulta (o resumo já traz o saldo com ciclo e os últimos sinais) — era o que enchia a memória · V12: saldo com ciclo do Par/Ímpar guarda os dias passados prontos (menos memória) · V11: saldo em unidades também COM +1 ciclo de recuperação (como o robô faz) · admin Par/Ímpar também · V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V14'  # V14: mapa dos LOSS no admin (horários, dias, LOSS seguidos) + simulação do robô com a configuração escolhida · V13: a página da sala não lê mais o dia inteiro a cada consulta (o resumo já traz o saldo com ciclo e os últimos sinais) — era o que enchia a memória · V12: saldo com ciclo do Par/Ímpar guarda os dias passados prontos (menos memória) · V11: saldo em unidades também COM +1 ciclo de recuperação (como o robô faz) · admin Par/Ímpar também · V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -630,6 +630,124 @@ def register_sala_precisao(app):
             c['mercados'] = [s for s in d['mercados'] if s in MERC] or MERC
         kv.jset(P + tipo + ':cfg', c)
         return jsonify({'ok': True, 'cfg': sala.filas[tipo].cfg()})
+
+    def cmp_dia(tp, d):   # V14: o dia em forma curta [t, 'w'/'l', passo, mercado]; dias passados ficam prontos no Redis
+        hj = hoje_str()
+        ck = P + 'cmp:' + tp + ':' + d
+        if d != hj:
+            x = kv.jget(ck)
+            if x is not None:
+                return x
+        h = (kv.jget('sala_dig:dia:' + d) if tp == 'pi' else kv.jget(P + tp + ':dia:' + d)) or {}
+        L = [[int(c.get('t') or 0), 'w' if c.get('res') == 'win' else 'l', int(c.get('passo') or 0), str(c.get('sym') or '')]
+             for c in (h.get('ciclos') or []) if c.get('res') in ('win', 'loss')]
+        gm = max([int(c.get('gmax') or 0) for c in (h.get('ciclos') or [])[:50]] + [0])
+        h = None
+        L.sort(key=lambda z: z[0])
+        x = {'L': L, 'gm': gm}
+        if d != hj:
+            kv.jset(ck, x, ex=86400 * 100)
+        return x
+
+    def sim_robo(sinais, r, G, Gr, C, pula, esp_l, comeca):   # V14: o robô com a configuração escolhida (unidades, entrada = 1)
+        tot, perda, cic, pul, vl, seq, mx_st, pior, pico = 0.0, 0.0, 0, 0, 0, 0, 0.0, 0.0, 0.0
+        por_dia, ciclos_perdidos, perdeu_tudo = {}, 0, 0
+        for (t, res, passo, sym, dia) in sinais:
+            ganhou_sala = res == 'w'
+            if perda > 0 and cic > 0:   # esperando para recuperar
+                if pul < pula:
+                    pul += 1
+                    if not ganhou_sala:
+                        vl += 1
+                    seq = 0 if ganhou_sala else seq + 1
+                    continue
+                if esp_l and vl < esp_l:
+                    if not ganhou_sala:
+                        vl += 1
+                    seq = 0 if ganhou_sala else seq + 1
+                    continue
+            elif comeca and seq < comeca:
+                seq = 0 if ganhou_sala else seq + 1
+                continue
+            gm = G if cic == 0 else Gr
+            st, acc = [], perda
+            for i in range(gm + 1):
+                v = 1.0 if (i == 0 and acc <= 0) else (acc + r) / r
+                st.append(v); acc += v
+            mx_st = max(mx_st, max(st))
+            if ganhou_sala and passo <= gm:
+                ganho = st[passo] * r - sum(st[:passo]) - perda
+                tot += ganho + perda if perda > 0 else ganho
+                d0 = st[passo] * r - sum(st[:passo])
+                por_dia[dia] = por_dia.get(dia, 0.0) + d0
+                perda, cic, pul, vl = 0.0, 0, 0, 0
+            else:
+                gasto = sum(st)
+                tot -= gasto
+                por_dia[dia] = por_dia.get(dia, 0.0) - gasto
+                ciclos_perdidos += 1
+                if cic + 1 < C:
+                    perda, cic, pul, vl = acc, cic + 1, 0, 0
+                else:
+                    perda, cic, pul, vl = 0.0, 0, 0, 0
+                    perdeu_tudo += 1
+            seq = 0 if ganhou_sala else seq + 1
+            pico = max(pico, tot)
+            pior = min(pior, tot - pico)
+        return {'unid': round(tot, 2), 'por_dia': {k: round(v, 2) for k, v in por_dia.items()}, 'maior_entrada': round(mx_st, 2),
+                'pior_queda': round(pior, 2), 'ciclos_perdidos': ciclos_perdidos, 'perdeu_tudo': perdeu_tudo}
+
+    @app.route('/api/admin/salas/loss-mapa', methods=['GET'])
+    def _spr_loss_mapa():   # V14: mapa dos LOSS (horários, dias, LOSS seguidos) + simulação do robô com a configuração escolhida
+        if not ok_admin():
+            return negado()
+        tp = request.args.get('tipo') or 'ou'
+        if tp != 'pi' and tp not in TIPOS:
+            tp = 'ou'
+        def ia(k, d, lo, hi):
+            try:
+                return max(lo, min(hi, int(request.args.get(k, d))))
+            except Exception:
+                return d
+        n = ia('dias', 7, 1, 60)
+        hj = datetime.now(BRT).date()
+        dias, sinais, gm0 = [], [], 0
+        for i in range(n - 1, -1, -1):
+            d = (hj - timedelta(days=i)).strftime('%Y-%m-%d')
+            x = cmp_dia(tp, d)
+            gm0 = max(gm0, int(x.get('gm') or 0))
+            L = x.get('L') or []
+            if not L:
+                continue
+            seq = mx = 0
+            runs = []
+            for (t, res, passo, sym) in L:
+                if res == 'l':
+                    seq += 1
+                    if seq == 2:
+                        runs.append({'t': t, 'n': 2})
+                    elif seq > 2:
+                        runs[-1]['n'] = seq
+                else:
+                    seq = 0
+                mx = max(mx, seq)
+                sinais.append((t, res, passo, sym, d))
+            perdas = [{'t': t, 'sym': sym} for (t, res, passo, sym) in L if res == 'l']
+            dias.append({'dia': d, 'sinais': len(L), 'loss': len(perdas), 'perdas': perdas, 'max_seguidos': mx, 'seguidos': runs})
+        horas = [{'h': h, 'sinais': 0, 'loss': 0} for h in range(24)]
+        mapa = {}
+        for (t, res, passo, sym, d) in sinais:
+            hh = datetime.fromtimestamp(t, BRT).hour
+            horas[hh]['sinais'] += 1
+            if res == 'l':
+                horas[hh]['loss'] += 1
+                mapa.setdefault(d, [0] * 24)[hh] += 1
+        r = PAGA_PI if tp == 'pi' else PAGA[tp]
+        gm = gm0 or (3 if tp == 'pi' else CFG0[tp]['gmax'])
+        G = ia('G', gm, 0, gm)
+        Gr = ia('Gr', G, 0, gm)
+        sim = sim_robo(sinais, r, G, Gr, ia('C', 2, 1, 2), ia('pula', 0, 0, 6), ia('esp', 0, 0, 6), ia('comeca', 0, 0, 6))
+        return jsonify({'ok': True, 'tipo': tp, 'dias': dias, 'horas': horas, 'mapa': mapa, 'gmax': gm, 'paga': r, 'sim': sim})
 
     @app.route('/api/admin/sala-precisao/ciclo-pi', methods=['GET'])
     def _spr_ciclo_pi():   # V11: sala de Par/Ímpar — saldo em unidades com o pagamento real (83%), sem e com +1 ciclo de recuperação
