@@ -18,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.12'   # V2.12: começar depois de / recuperar depois de até 6 LOSS da sala · V2.11: trava de lucro para no primeiro LOSS sem fazer os gales · V2.10: fora do processo da sala lê o dia do Redis (sem guardar cópia) · V2.9: estatística 'depois de N LOSS' e 'LOSS seguidos' leem só a sequência W/L (antes carregavam 30 dias inteiros na memória) · V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.13'   # V2.13: o aviso de ciclo perdido entra no registro depois do resultado do último contrato · V2.12: começar depois de / recuperar depois de até 6 LOSS da sala · V2.11: trava de lucro para no primeiro LOSS sem fazer os gales · V2.10: fora do processo da sala lê o dia do Redis (sem guardar cópia) · V2.9: estatística 'depois de N LOSS' e 'LOSS seguidos' leem só a sequência W/L (antes carregavam 30 dias inteiros na memória) · V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797, 'o3': 0.547, 'o4': 0.83}
@@ -341,6 +341,19 @@ class Trabalhador(object):
     def confere(self):
         u = self.nv.cfg(self.conta)
         ab = u.get('abertos') or []
+        if u.get('avp'):   # V2.13: avisos do ciclo cujo sinal já não tem contrato aberto
+            with self.nv.trava(self.conta):
+                u = self.nv.cfg(self.conta)
+                ks = {p.get('k') for p in (u.get('abertos') or [])}
+                fica = []
+                for a in (u.get('avp') or []):
+                    if a.get('k') in ks and time.time() - float(a.get('t') or 0) < 120:
+                        fica.append(a)
+                    else:
+                        self.nv.op_log(self.conta, dict(a['reg'], t=int(time.time())))
+                u['avp'] = fica
+                self.nv.salva(self.conta, u)
+                ab = u.get('abertos') or []
         if not ab:
             return
         fechados = []
@@ -582,6 +595,12 @@ class Nuvem(object):
         pm = float((u.get('pm') or {}).get(u['fila']) or PM0[u['fila']])
         return max(0.35, ceil2((perda + base * pm) / pm))
 
+    def aviso_depois(self, u, conta, ev, reg):   # V2.13: o aviso do ciclo entra no registro depois do resultado do último contrato
+        if any(p.get('k') == ev['k'] for p in (u.get('abertos') or [])):
+            u.setdefault('avp', []).append({'k': ev['k'], 'reg': reg, 't': time.time()})
+        else:
+            self.op_log(conta, reg)
+
     def decide(self, conta, ev):
         u = self.cfg(conta)
         if not u or u.get('fila') != ev['tipo']:
@@ -622,14 +641,14 @@ class Nuvem(object):
                 if n >= fim or ev.get('fim'):
                     cc['aberto'] = False
                     if fim >= NT - 1:
-                        self.op_log(conta, {'t': int(time.time()), 'aviso': '❌ Perdeu %s (−$%.2f)%s' % ('todos os %d ciclos' % len(tam) if len(tam) > 1 else 'o sinal inteiro', cc['perda'],
+                        self.aviso_depois(u, conta, ev, {'t': int(time.time()), 'aviso': '❌ Perdeu %s (−$%.2f)%s' % ('todos os %d ciclos' % len(tam) if len(tam) > 1 else 'o sinal inteiro', cc['perda'],
                                                                                                  ' · o robô vai parar, como você escolheu' if u.get('cFim') == 'parar' else ' · volta para a entrada inicial')})
                         if u.get('cFim') == 'parar':
                             u['pararCiclo'] = 'PAROU: perdeu %s, como você escolheu' % ('os %d ciclos' % len(tam) if len(tam) > 1 else 'o sinal')
                         cc = {}
                     else:
                         cc.update({'perdeu': True, 'n': fim, 'pul': 0, 't': time.time()})
-                        self.op_log(conta, {'t': int(time.time()), 'aviso': '🔁 Ciclo %d de %d perdido (−$%.2f): a recuperação entra %s' % (
+                        self.aviso_depois(u, conta, ev, {'t': int(time.time()), 'aviso': '🔁 Ciclo %d de %d perdido (−$%.2f): a recuperação entra %s' % (
                             j + 1, len(tam), cc['perda'], 'no próximo sinal' if not int(u.get('pulo') or 0) else 'depois de pular %d sinal(is)' % int(u['pulo']))})
                 u['ciclo'] = cc
             self.salva(conta, u)
