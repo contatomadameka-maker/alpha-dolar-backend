@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V12'  # V12: saldo com ciclo do Par/Ímpar guarda os dias passados prontos (menos memória) · V11: saldo em unidades também COM +1 ciclo de recuperação (como o robô faz) · admin Par/Ímpar também · V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V13'  # V13: a página da sala não lê mais o dia inteiro a cada consulta (o resumo já traz o saldo com ciclo e os últimos sinais) — era o que enchia a memória · V12: saldo com ciclo do Par/Ímpar guarda os dias passados prontos (menos memória) · V11: saldo em unidades também COM +1 ciclo de recuperação (como o robô faz) · admin Par/Ímpar também · V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -149,7 +149,12 @@ class Fila(object):
         h = self.hoje
         self.kv.jset(self.k + 'dia:' + h['dia'], h, ex=86400 * 31)
         t = h['win'] + h['loss']
-        self.kv.jset(self.k + 'res:' + h['dia'], {'win': h['win'], 'loss': h['loss'], 'abort': h['abort'], 'gale': h['gale'], 'un': h['un'],
+        try:   # V13: o resumo já leva o saldo com ciclo e os últimos sinais (a página não precisa mais ler o dia inteiro a cada consulta)
+            un2 = sim_ciclo(h['ciclos'], PAGA[self.tipo], CFG0[self.tipo]['gmax'])
+        except Exception:
+            un2 = None
+        ult = [{k: c.get(k) for k in ('t', 'sym', 'lado', 'res', 'passo', 'dig')} for c in (h.get('ciclos') or [])[:15]]
+        self.kv.jset(self.k + 'res:' + h['dia'], {'win': h['win'], 'loss': h['loss'], 'abort': h['abort'], 'gale': h['gale'], 'un': h['un'], 'un2': un2, 'ult': ult,
                                                   'pct': round(h['win'] * 100.0 / t, 1) if t else 0.0}, ex=86400 * 400)
 
     def snap(self):
@@ -538,8 +543,19 @@ def register_sala_precisao(app):
         t = (request.args.get('tipo') or (request.get_json(silent=True) or {}).get('tipo') or 'ou')
         return t if t in TIPOS else 'ou'
 
+    RES_C = {}
+
     def resumo(tipo, d):
         r = kv.jget(P + tipo + ':res:' + d)
+        if r and r.get('un2') is None and d == hoje_str():   # V13: hoje sem o saldo pronto: calcula no máximo 1 vez por minuto (antes: a cada consulta da página)
+            c = RES_C.get(tipo)
+            if c and c[1] == d and time.time() - c[0] < 60:
+                r['un2'] = c[2]
+            else:
+                h0 = kv.jget(P + tipo + ':dia:' + d) or {}
+                r['un2'] = sim_ciclo(h0.get('ciclos'), PAGA[tipo], CFG0[tipo]['gmax'])
+                h0 = None
+                RES_C[tipo] = (time.time(), d, r['un2'])
         if r and r.get('un2') is None:   # V11: saldo com +1 ciclo de recuperação
             h0 = kv.jget(P + tipo + ':dia:' + d) or {}
             r['un2'] = sim_ciclo(h0.get('ciclos'), PAGA[tipo], CFG0[tipo]['gmax'])
@@ -764,6 +780,8 @@ def register_sala_precisao(app):
         DIA_C[tp] = (time.time(), d, r)
         return jsonify(r)
 
+    ULT_C = {}
+
     @app.route('/api/sala-precisao/agora', methods=['GET'])
     def _spr_agora():
         tipo = tipo_req()
@@ -771,8 +789,16 @@ def register_sala_precisao(app):
         if not sala.ligada(tipo):
             s = {'fase': 'desligada'}
         r = resumo(tipo, hoje_str()) or {'win': 0, 'loss': 0, 'gale': [0, 0, 0, 0], 'pct': 0.0}
-        h = kv.jget(P + tipo + ':dia:' + hoje_str()) or {}
-        ult = [{k: c.get(k) for k in ('t', 'sym', 'lado', 'res', 'passo', 'dig')} for c in (h.get('ciclos') or [])[:15]]
+        ult = r.get('ult')
+        if ult is None:   # V13: resumo antigo (sem os últimos sinais): lê o dia no máximo a cada 20 s
+            c = ULT_C.get(tipo)
+            if c and c[1] == hoje_str() and time.time() - c[0] < 20:
+                ult = c[2]
+            else:
+                h = kv.jget(P + tipo + ':dia:' + hoje_str()) or {}
+                ult = [{k: c.get(k) for k in ('t', 'sym', 'lado', 'res', 'passo', 'dig')} for c in (h.get('ciclos') or [])[:15]]
+                h = None
+                ULT_C[tipo] = (time.time(), hoje_str(), ult)
         return jsonify({'ok': True, 'tipo': tipo, 'nome': TIPOS[tipo]['nome'], 'agora': s, 'placar': {k: r.get(k) for k in ('win', 'loss', 'gale', 'pct', 'abort')},
                         'ult': ult, 'cfg': {k: v for k, v in sala.filas[tipo].cfg().items() if k in ('gmax', 'confirma')}, 'ligadas': {k: sala.ligada(k) for k in TIPOS}})
 

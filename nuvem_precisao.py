@@ -18,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.9'   # V2.9: estatística 'depois de N LOSS' e 'LOSS seguidos' leem só a sequência W/L (antes carregavam 30 dias inteiros na memória) · V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.10'   # V2.10: fora do processo da sala lê o dia do Redis (sem guardar cópia) · V2.9: estatística 'depois de N LOSS' e 'LOSS seguidos' leem só a sequência W/L (antes carregavam 30 dias inteiros na memória) · V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797, 'o3': 0.547, 'o4': 0.83}
@@ -494,7 +494,7 @@ class Nuvem(object):
             if c is not None:
                 return c
         h = None
-        if d == hoje:
+        if d == hoje and getattr(self.sala, 'pid', None) == os.getpid():   # V2.10: só no processo da sala (nos outros a cópia do dia fica velha e ocupa memória)
             try:
                 h = self.sala.filas[fila].dia()
             except Exception:
