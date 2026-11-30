@@ -18,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.11'   # V2.11: trava de lucro para no primeiro LOSS sem fazer os gales · V2.10: fora do processo da sala lê o dia do Redis (sem guardar cópia) · V2.9: estatística 'depois de N LOSS' e 'LOSS seguidos' leem só a sequência W/L (antes carregavam 30 dias inteiros na memória) · V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.12'   # V2.12: começar depois de / recuperar depois de até 6 LOSS da sala · V2.11: trava de lucro para no primeiro LOSS sem fazer os gales · V2.10: fora do processo da sala lê o dia do Redis (sem guardar cópia) · V2.9: estatística 'depois de N LOSS' e 'LOSS seguidos' leem só a sequência W/L (antes carregavam 30 dias inteiros na memória) · V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797, 'o3': 0.547, 'o4': 0.83}
@@ -524,7 +524,7 @@ class Nuvem(object):
 
     def depois_loss(self, fila):   # V2.8: depois de N LOSS seguidos da sala, o sinal seguinte ganhou quantas vezes (30 dias)
         c = getattr(self, '_dl', {}).get(fila)
-        if c and time.time() - c[0] < 1800:
+        if c and time.time() - c[0] < 1800 and '6' in c[1]:
             return c[1]
         if not hasattr(self, '_dl_lock'):
             self._dl_lock = threading.Lock()
@@ -534,7 +534,7 @@ class Nuvem(object):
                 return c[1]
             sq = ''.join(self.res_dia(fila, (datetime.now(BRT) - timedelta(days=i)).strftime('%Y-%m-%d')) for i in range(30))[::-1]
             r = {}
-            for N in (0, 1, 2, 3):
+            for N in (0, 1, 2, 3, 4, 5, 6):
                 tot = ok = 0
                 for i in range(N, len(sq)):
                     if N == 0 or sq[i - N:i] == 'L' * N:
@@ -899,8 +899,8 @@ def register_nuvem_precisao(app, sala):
                   'nsin': int(num(cf.get('n'), 0, 0, 500)), 'cFim': 'parar' if cf.get('cFim') == 'parar' else 'reset', 'travaOn': False,
                   'sessao': {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0, 'ini': int(time.time())}, 'ciclo': {}, 'abertos': [], 'erros': 0,
                   'pm': u.get('pm') or {}})
-        u['espera'] = int(num(cf.get('esp'), 0, 0, 3))   # V2.8
-        u['cp'] = str(cf.get('cp') or '') if str(cf.get('cp') or '') in ('l1', 'l2', 'l3', 'm1', 'm3', 'm5', 'm10', 'm15') else ''
+        u['espera'] = int(num(cf.get('esp'), 0, 0, 6))   # V2.8
+        u['cp'] = str(cf.get('cp') or '') if str(cf.get('cp') or '') in ('l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'm1', 'm3', 'm5', 'm10', 'm15') else ''
         u['base_pct'] = num(cf.get('P'), 0, 0, 20) if cf.get('Em') == 'pct' else 0
         if u['base_pct'] > 0:
             try:

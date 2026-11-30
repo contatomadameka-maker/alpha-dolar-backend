@@ -91,6 +91,12 @@ try:
 except Exception as _e_vt:
     print("VETOS: falhou ao registrar:", _e_vt)
 
+try:
+    from sync_conta import register_sync_conta  # SYNC-CONTA-V1
+    register_sync_conta(app)
+except Exception as _e_sy:
+    print("SYNC-CONTA: falhou ao registrar:", _e_sy)
+
 # ==================== IMPORTAR BOTS REAIS ====================
 
 print(f"📁 project_path: {project_path}")
