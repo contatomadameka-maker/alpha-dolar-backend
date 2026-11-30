@@ -3234,7 +3234,7 @@ def get_admin_status():
                 try:
                     for _l in open(_st):
                         _k = _l.split()
-                        if _k and _k[0] in ('inactive_file', 'total_inactive_file'):
+                        if _k and _k[0] in ('file', 'total_cache'):   # MEM-REAL-V3: tira todo o cache de arquivos (o sistema libera antes de faltar memoria)
                             _u -= int(_k[1]); break
                 except Exception:
                     pass
