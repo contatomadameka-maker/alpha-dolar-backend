@@ -9,7 +9,7 @@ NUVEM-PRECISAO-V1 — robô na nuvem da Sala Precisão (Over/Under, Differs, Sob
 - Conta real só com plano; demo e real só para quem está no grupo do Telegram da sala.
 Rotas: POST /api/nuvem-precisao/ligar|desligar|estado|limpar {token, conta[, pessoa, cfg]} · GET /api/sala-precisao/tg/status?pessoa=
 """
-import os, json, time, math, threading, queue, hashlib
+import os, json, time, math, threading, queue, hashlib   # PULO-6-V1
 from datetime import datetime, timedelta, timezone
 
 try:
@@ -894,7 +894,7 @@ def register_nuvem_precisao(app, sala):
         G = int(num(cf.get('G'), gm, 0, gm))
         u.update({'conta': cdr, 'fila_uk': conta, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'pessoa': p, 'parado': '', 't_lig': int(time.time()),
                   'fila': fila, 'lado': cf.get('lado') if cf.get('lado') in ('os2', 'over', 'under') else 'os2', 'base': num(cf.get('E'), 1, 0.35, 5000), 'G': G,
-                  'C': int(num(cf.get('C'), 1, 1, 2)), 'Gr': int(num(cf.get('Gr'), -1, -1, gm)), 'pulo': int(num(cf.get('pulo'), 0, 0, 2)),
+                  'C': int(num(cf.get('C'), 1, 1, 2)), 'Gr': int(num(cf.get('Gr'), -1, -1, gm)), 'pulo': int(num(cf.get('pulo'), 0, 0, 6)),
                   'trava': int(num(cf.get('tv'), 0, 0, 90)), 'tp': num(cf.get('W'), 0, 0, 1000000), 'sl': num(cf.get('L'), 0, 0, 1000000),
                   'nsin': int(num(cf.get('n'), 0, 0, 500)), 'cFim': 'parar' if cf.get('cFim') == 'parar' else 'reset', 'travaOn': False,
                   'sessao': {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0, 'ini': int(time.time())}, 'ciclo': {}, 'abertos': [], 'erros': 0,
