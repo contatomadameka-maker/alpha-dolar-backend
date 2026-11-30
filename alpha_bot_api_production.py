@@ -1923,6 +1923,7 @@ def _diag_mem():
         'arquivos_tmp': sorted(tmp, key=lambda x: -x[1])[:10],
         'modulos': len(sys.modules),
         'processos': _diag_procs(), 'memoria_detalhe_mb': _diag_stat(),   # DIAG-MEM-V2
+        'threads_de_cada_processo': _diag_tasks(), 'threads_deste_processo': _diag_alvos(),   # DIAG-MEM-V3
     })
 
 
@@ -1940,6 +1941,46 @@ def _diag_procs():   # DIAG-MEM-V2: todos os processos do servidor e quanto cada
         except Exception:
             pass
     return sorted(out, key=lambda x: -x['rss_mb'])[:15]
+
+
+def _diag_tasks():   # DIAG-MEM-V3: nome das threads de cada processo (o Python 3.14 escreve o nome no sistema)
+    import os, collections
+    r = {}
+    for p in os.listdir('/proc'):
+        if not p.isdigit():
+            continue
+        try:
+            nm = open('/proc/%s/comm' % p).read().strip()
+            if 'gunicorn' not in nm and 'python' not in nm:
+                continue
+            c = collections.Counter()
+            for t in os.listdir('/proc/%s/task' % p):
+                try:
+                    c[open('/proc/%s/task/%s/comm' % (p, t)).read().strip()] += 1
+                except Exception:
+                    pass
+            r[p] = c.most_common(40)
+        except Exception:
+            pass
+    return r
+
+
+def _diag_alvos():   # DIAG-MEM-V3: neste processo, qual função cada thread está rodando
+    import threading, collections, sys
+    c = collections.Counter()
+    fr = sys._current_frames()
+    for t in threading.enumerate():
+        alvo = getattr(t, '_target', None)
+        a = (getattr(alvo, '__module__', '') or '') + '.' + (getattr(alvo, '__qualname__', '') or type(t).__name__)
+        f = fr.get(t.ident)
+        onde = ''
+        if f is not None:
+            try:
+                onde = '%s:%d %s' % (f.f_code.co_filename.split('/')[-1], f.f_lineno, f.f_code.co_name)
+            except Exception:
+                pass
+        c['%s | %s | %s' % (t.name.split('-')[0], a, onde)] += 1
+    return c.most_common(40)
 
 
 def _diag_stat():
