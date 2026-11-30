@@ -1924,6 +1924,7 @@ def _diag_mem():
         'modulos': len(sys.modules),
         'processos': _diag_procs(), 'memoria_detalhe_mb': _diag_stat(),   # DIAG-MEM-V2
         'threads_de_cada_processo': _diag_tasks(), 'threads_deste_processo': _diag_alvos(),   # DIAG-MEM-V3
+        'raio_x_por_processo': _diag_v4_le(),   # DIAG-MEM-V4
     })
 
 
@@ -1981,6 +1982,121 @@ def _diag_alvos():   # DIAG-MEM-V3: neste processo, qual função cada thread es
                 pass
         c['%s | %s | %s' % (t.name.split('-')[0], a, onde)] += 1
     return c.most_common(40)
+
+
+def _diag_v4_foto():   # DIAG-MEM-V4: o que mais ocupa memoria NESTE processo (roda em cada processo, grava no Redis)
+    import gc, os, sys, collections, time
+    def _rss():
+        try:
+            for l in open('/proc/self/status'):
+                if l.startswith('VmRSS'): return round(int(l.split()[1]) / 1024.0, 1)
+        except Exception: return None
+    objs = gc.get_objects()
+    cont = collections.Counter(type(o).__name__ for o in objs)
+    grandes, vistos, donos = [], set(), {}
+    CT = (dict, list, set, tuple, collections.deque)
+    def _add(o, d=''):
+        try:
+            if isinstance(o, CT) and len(o) > 300 and id(o) not in vistos:
+                vistos.add(id(o)); grandes.append(o)
+                if d: donos[id(o)] = d
+        except Exception:
+            pass
+    for o in objs:
+        _add(o)
+        try:
+            dd = getattr(o, '__dict__', None)
+            if isinstance(dd, dict) and not isinstance(o, type):
+                for k, v in list(dd.items()):
+                    if isinstance(v, CT):
+                        _add(v, '%s.%s.%s' % (type(o).__module__, type(o).__name__, k) if not isinstance(o, type(sys)) else '%s.%s' % (o.__name__, k))
+        except Exception:
+            pass
+    grandes.sort(key=lambda o: -len(o))
+    out = []
+    for o in grandes[:15]:
+        dono = donos.get(id(o), '')
+        if dono:
+            pass
+        else:
+          dono = ''
+        try:
+            for r in (gc.get_referrers(o) if not dono else []):
+                if r is objs or r is grandes:
+                    continue
+                if isinstance(r, dict):
+                    for k, v in list(r.items())[:5000]:
+                        if v is o:
+                            dono = str(k)[:40]
+                            for r2 in gc.get_referrers(r):
+                                if getattr(r2, '__dict__', None) is r:
+                                    dono = type(r2).__module__ + '.' + type(r2).__name__ + '.' + dono; break
+                                if isinstance(r2, type(sys)) and getattr(r2, '__dict__', None) is r:
+                                    dono = r2.__name__ + '.' + dono; break
+                            break
+                if dono:
+                    break
+        except Exception:
+            pass
+        try:
+            amostra = [str(k)[:30] for k in list(o)[:3]] if isinstance(o, dict) else [type(x).__name__ for x in list(o)[:2]]
+        except Exception:
+            amostra = []
+        out.append({'tipo': type(o).__name__, 'itens': len(o), 'dono': dono, 'amostra': amostra})
+    objs = grandes = vistos = donos = None
+    return {'pid': os.getpid(), 'rss_mb': _rss(), 't': int(time.time()), 'objetos': cont.most_common(10), 'maiores': out}
+
+
+def _diag_v4_r():
+    import os
+    try:
+        import redis as _rd
+        return _rd.from_url(os.environ.get('REDIS_URL', ''), decode_responses=True, socket_timeout=3)
+    except Exception:
+        return None
+
+
+def _diag_v4_loop():
+    import time, json, os
+    time.sleep(20)
+    while True:
+        try:
+            r = _diag_v4_r()
+            if r is not None:
+                r.set('diag4:%d' % os.getpid(), json.dumps(_diag_v4_foto()), ex=900)
+        except Exception as e:
+            print('DIAG-MEM-V4', e, flush=True)
+        time.sleep(300)
+
+
+def _diag_v4_garante():
+    import os, threading
+    if globals().get('_DIAG4_PID') == os.getpid():
+        return
+    globals()['_DIAG4_PID'] = os.getpid()
+    threading.Thread(target=_diag_v4_loop, name='diag4', daemon=True).start()
+
+
+def _diag_v4_le():
+    import json
+    _diag_v4_garante()
+    r = _diag_v4_r()
+    out = {}
+    try:
+        for k in r.keys('diag4:*'):
+            try:
+                out[k.split(':')[1]] = json.loads(r.get(k) or 'null')
+            except Exception:
+                pass
+    except Exception as e:
+        out['erro'] = str(e)[:80]
+    return out
+
+
+try:
+    _diag_v4_garante()   # DIAG-MEM-V4: liga no processo que carrega o app (o mestre do gunicorn)
+except Exception:
+    pass
 
 
 def _diag_stat():
