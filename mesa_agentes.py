@@ -1209,6 +1209,14 @@ class Mesa(object):
             except Exception:
                 pass
 
+    def _cv_set(self, k, v):   # MESA-CACHE-V1: guarda só a vela mais nova de cada mercado/tempo (antes juntava até 120 cópias de 1000 velas)
+        tipo = (k[0], k[1], k[3] if len(k) > 3 else '')
+        for z in [z for z in list(self.cache_v) if (z[0], z[1], z[3] if len(z) > 3 else '') == tipo and z != k]:
+            self.cache_v.pop(z, None)
+        if len(self.cache_v) > 80:
+            self.cache_v = {}
+        self.cache_v[k] = v
+
     # ---------- uma vela fechada -> analisa e, se tiver sinal, entra ----------
     def analisa(self, a):
         g, aid = a['g'], a['id']
@@ -1224,7 +1232,7 @@ class Mesa(object):
                 B = self.d.velas(a['sym'], g, 1000)
                 if len(self.cache_v) > 120:
                     self.cache_v = {}
-                self.cache_v[kc] = B
+                self._cv_set(kc, B)
             B = list(B)
         except DerivErro as e:
             s.update({'estado': 'erro', 'txt': 'Deriv recusou as velas: %s' % e, 'barra': barra, 'ta': int(agora)})
@@ -1249,7 +1257,7 @@ class Mesa(object):
         S = self.cache_v.get(ks)
         if S is None or len(S['ses']) != len(B):
             S = sinais(B)          # todos os agentes do mesmo mercado e tempo usam o mesmo cálculo
-            self.cache_v[ks] = S
+            self._cv_set(ks, S)
         i = len(B) - 1
         lado = S[a['regra']][i] if a['regra'] in S else 0
         if a['regra'] == 'cons':   # CONSENSO-V1
@@ -1350,11 +1358,11 @@ class Mesa(object):
                 if tf == a['g']:
                     C = B[:i + 1][-80:]
                 else:
-                    kc = (a['sym'], tf, int(agora // 60))
+                    kc = (a['sym'], tf, int(agora // 60), 'M')
                     C = self.cache_v.get(kc)
                     if C is None:
                         C = self.d.velas(a['sym'], tf, 80)
-                        self.cache_v[kc] = C
+                        self._cv_set(kc, C)
                 if len(C) < 30:
                     tfs.append(None)
                     continue
