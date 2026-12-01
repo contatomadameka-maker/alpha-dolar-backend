@@ -3263,7 +3263,15 @@ def get_admin_status():
         from backend.state_manager import cleanup_old_states
         cleanup_old_states()
     except: pass
-    return jsonify({'status':'ok','memoria_mb':mem_mb,'bots_rodando':bots_rodando,'users_em_memoria':users})
+    mem_lim = None   # MEM-LIMITE-V1: limite de memoria do plano lido do proprio servidor (antes o admin supunha 512 MB)
+    for _p in ('/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes'):
+        try:
+            _v = open(_p).read().strip()
+            if _v and _v != 'max' and int(_v) < 1 << 50:
+                mem_lim = round(int(_v) / 1048576); break
+        except Exception:
+            pass
+    return jsonify({'status':'ok','memoria_mb':mem_mb,'memoria_limite_mb':mem_lim,'bots_rodando':bots_rodando,'users_em_memoria':users})
 
 
 @app.route('/api/rede/resumo', methods=['GET'])
