@@ -23,7 +23,7 @@ except Exception:   # pragma: no cover
 import sala_precisao as SP
 import nuvem_precisao as NP
 
-VERSAO = 'NUVEM-GUARDIAO-V2'   # V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
+VERSAO = 'NUVEM-GUARDIAO-V2.1'   # V2.1: painel do Guardião no admin · V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
 P = 'nuvem_gd:'
 BRT = timezone(timedelta(hours=-3))
 FILAS = ['pi', 'ou', 'o3', 'o4', 'sd', 'df']
@@ -979,20 +979,32 @@ def register_nuvem_guardiao(app, sala):
                         'tipo': info.get('tipo'), 'motores': motores_agora(u), 'agora': min_agora()})
 
     @app.route('/api/admin/guardiao/diag', methods=['GET'])
-    def _ngd_diag():
+    def _ngd_diag():   # V2.1: painel do admin (robôs, resultado por dia e por sala, demo e real)
         if not ok_admin():
             return jsonify({'ok': False, 'erro': 'sem acesso'}), 401
+        try:
+            nd = max(1, min(90, int(request.args.get('dias') or 7)))
+        except Exception:
+            nd = 7
         out = []
         for c in nv.lista():
             u = nv.cfg(c)
+            if not u:
+                continue
             s = u.get('sessao') or {}
-            out.append({'conta': c.split(':')[0], 'tipo': u.get('tipo'), 'ligado': nv.ligado(c), 'pl': s.get('pl'), 'n': s.get('n'), 'div': u.get('div'),
-                        'cicd': u.get('cicd'), 'parado': u.get('parado'), 'motores': u.get('motores'), 'trab': c in nv.trab})
+            ops = [o for o in (nv.kv.jget(P + 'ops:' + c, []) or [])[:40]][:12]
+            out.append({'conta': c.split(':')[0], 'tipo': u.get('tipo'), 'ligado': nv.ligado(c), 'pl': s.get('pl'), 'n': s.get('n'), 'w': s.get('w'), 'l': s.get('l'),
+                        'sinais': s.get('sinais'), 'maxst': s.get('maxst'), 'div': u.get('div'), 'parc': u.get('parc'), 'parcTot': u.get('parcTot'),
+                        'cicd': u.get('cicd') if u.get('dia') == hoje() else 0, 'cicmax': u.get('cicmax'), 'parado': u.get('parado'), 't_parou': u.get('t_parou'),
+                        't_lig': u.get('t_lig'), 'motores': u.get('motores'), 'base': u.get('base'), 'G': u.get('G'), 'P': u.get('P'), 'teto': u.get('teto_pct'),
+                        'somN': u.get('somN'), 'somM': u.get('somM'), 'tp': u.get('tp'), 'sl': u.get('sl'), 'trab': c in nv.trab, 'ops': ops})
+        out.sort(key=lambda r: (not r['ligado'], -(r.get('t_lig') or 0)))
         D = {}
-        for i in range(7):
+        for i in range(nd):
             dd = (datetime.now(BRT) - timedelta(days=i)).strftime('%Y-%m-%d')
             D[dd] = nv.kv.jget(P + 'diario:' + dd, {}) or {}
-        return jsonify({'ok': True, 'versao': VERSAO, 'pid': os.getpid(), 'sala_pid': getattr(sala, 'pid', None), 'robos': out, 'dias': D})
+        return jsonify({'ok': True, 'versao': VERSAO, 'pid': os.getpid(), 'sala_pid': getattr(sala, 'pid', None), 'pi_pid': PI.get('pid'), 'pi_ponte': PI.get('ok'),
+                        'nomes': NOME, 'robos': out, 'dias': D})
 
     log('%s registrado (processo %s)' % (VERSAO, os.getpid()))
     return nv
