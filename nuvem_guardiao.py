@@ -23,7 +23,7 @@ except Exception:   # pragma: no cover
 import sala_precisao as SP
 import nuvem_precisao as NP
 
-VERSAO = 'NUVEM-GUARDIAO-V2.1'   # V2.1: painel do Guardião no admin · V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
+VERSAO = 'NUVEM-GUARDIAO-V2.2'   # V2.2: trava em degraus estrita (não entra se a perda daquela entrada levaria o lucro abaixo do garantido) · V2.1: painel do Guardião no admin · V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
 P = 'nuvem_gd:'
 BRT = timezone(timedelta(hours=-3))
 FILAS = ['pi', 'ou', 'o3', 'o4', 'sd', 'df']
@@ -685,6 +685,14 @@ class NuvemGuardiao(object):
             u['ciclo'] = {}
             self.salva(conta, u)
             threading.Thread(target=self.para, args=(conta, '⛔ a próxima entrada ($%.2f) passaria do seu limite de perda ($%.2f) · resultado %s' % (st, sl, f2(Pl))), daemon=True).start()
+            return
+        pz = piso_degrau(u)
+        if pz > 0 and Pl - st < pz - 1e-9:   # V2.2 DEGRAU-ESTRITO: nenhuma entrada (SG, gale ou parcela) pode levar o lucro abaixo do garantido
+            u['ciclo'] = {}
+            self.salva(conta, u)
+            self.liga(conta, False)
+            threading.Thread(target=self.para, args=(conta, '🔒 TRAVA EM DEGRAUS: %s de $%.2f poderia levar o lucro abaixo do garantido (%s) · parou guardando o resultado %s' % (
+                'a entrada' if g == 0 else 'o G%d' % g, st, f2(pz), f2(Pl))), daemon=True).start()
             return
         if g == 0 and tp > 0 and Pl >= tp and float(u.get('div') or 0) <= 0:
             threading.Thread(target=self.para, args=(conta, '🎯 META ATINGIDA: %s' % f2(Pl)), daemon=True).start()
