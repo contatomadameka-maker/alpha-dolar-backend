@@ -3944,6 +3944,26 @@ def admin_ao_vivo():
             marca(did, _nb4.get(did), 'real' if _u4.get('tipo') == 'real' else 'demo', 'Sinais Precisão · %s (nuvem)' % _NF.get(fl, fl))
     except Exception as e:
         print('AO-VIVO precisao:', e)
+    try:   # AOVIVO-GUARDIAO-V1: Alpha Guardiao ligado (demo e real)
+        import redis as _redis5
+        r5_ = _redis5.from_url(os.environ.get('REDIS_URL', ''), decode_responses=True, socket_timeout=3)
+        _nl5 = [c for c in (_j.loads(r5_.get('nuvem_gd:lista') or '[]') or []) if ':' in c and r5_.get('nuvem_gd:on:' + c) == '1']
+        _ids5 = sorted(set(c.split(':')[0] for c in _nl5))
+        _nb5 = {}
+        if _ids5:
+            try:
+                _nb5 = {str(x.get('deriv_id')): x.get('bot_name') for x in (_ledger_supa_req('clientes?select=deriv_id,bot_name&deriv_id=in.(' + ','.join(_ids5) + ')&limit=500') or [])}
+            except Exception:
+                _nb5 = {}
+        for c in _nl5:
+            try:
+                _u5 = _j.loads(r5_.get('nuvem_gd:u:' + c) or '{}')
+            except Exception:
+                _u5 = {}
+            did = c.split(':')[0]
+            marca(did, _nb5.get(did), 'real' if _u5.get('tipo') == 'real' else 'demo', 'Alpha Guardião (nuvem)')
+    except Exception as e:
+        print('AO-VIVO guardiao:', e)
     try:
         desde = (_dt.utcnow() - _td(minutes=3)).strftime('%Y-%m-%dT%H:%M:%S')  # AOVIVO-CONTA-V3: ultimos 3 min
         ops = _ledger_supa_req('operacoes?select=deriv_id,cliente_id,bot_name,ferramenta,conta&criado_em=gte.' + desde + '&limit=1000') or []
@@ -4321,6 +4341,11 @@ try:
     try:   # NUVEM-PRECISAO-V1: robo na nuvem da Sala Precisao
         from nuvem_precisao import register_nuvem_precisao
         register_nuvem_precisao(app, _spr)
+        try:   # NUVEM-GUARDIAO-V1: Alpha Guardiao (rodizio entre as salas, na nuvem)
+            from nuvem_guardiao import register_nuvem_guardiao
+            register_nuvem_guardiao(app, _spr)
+        except Exception as _e_ngd:
+            print('[Guardiao] nao registrou:', _e_ngd)
     except Exception as _e_npr:
         print('[Nuvem Precisao] nao registrou:', _e_npr)
 except Exception as _e_spr:

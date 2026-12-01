@@ -107,7 +107,7 @@ def extrato_antigo(kv):   # V2.6: uma vez: contratos dos últimos 8 dias (livro 
 
 
 NOME_FERR = {'sinais-vip': 'Sinais VIP', 'precisao-ou': 'Precisão · Over/Under', 'precisao-df': 'Precisão · Differs', 'precisao-sd': 'Precisão · Sobe/Desce', 'precisao-o3': 'Precisão · Over 3/Under 6', 'precisao-o4': 'Precisão · Over 4/Under 5',
-             'double': 'Alpha Double', 'clique': 'Alpha Clique', 'clique2': 'Clique 2.0', 'orbita': 'Alpha Órbita', 'visao': 'Alpha Visão', 'pulso': 'Alpha Pulso', 'auto': 'Automação'}
+             'double': 'Alpha Double', 'clique': 'Alpha Clique', 'clique2': 'Clique 2.0', 'orbita': 'Alpha Órbita', 'visao': 'Alpha Visão', 'pulso': 'Alpha Pulso', 'auto': 'Automação', 'guardiao': 'Alpha Guardião'}
 
 
 def _wilson(k, n, z=1.96):
