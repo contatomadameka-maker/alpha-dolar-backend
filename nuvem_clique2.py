@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-CLIQUE2-V1.8'  # V1.8: TICK A TICK — o resultado dos dígitos é lido no próprio tick (sem esperar a Deriv confirmar) e o gale entra sempre no tick seguinte; a Deriv confere o valor depois (NUVEM-CLIQUE2-TICK-V1) · V1.7: confere o resultado mais rapido e o gale entra no tick seguinte possivel (NUVEM-CLIQUE2-RAPIDO-V1) · V1.6: opera a estrategia escolhida no catalogador (ficha + mercado + gatilho) · NUVEM-CLIQUE2-FIXA-V1 · V1.5: destrava o ligar quando ficou uma entrada antiga sem resultado ·  # V1.4: zerar com gale em andamento fica pendente e zera no fim da recuperação ·  # V1.3: cada pessoa escolhe os tipos de ficha ·  # V1.2: fichas Sobe/Desce de 1 tick + famílias ligadas pelo admin ·  # V1.1: zerar a sessão ·
+VERSAO = 'NUVEM-CLIQUE2-V1.9'  # V1.9: ENTRAR APÓS O HIT (virtual com os gales, conta WIN ou LOSS seguidos, igual ao Double; terminou a entrada real, volta ao virtual) · V1.8: TICK A TICK — o resultado dos dígitos é lido no próprio tick (sem esperar a Deriv confirmar) e o gale entra sempre no tick seguinte; a Deriv confere o valor depois (NUVEM-CLIQUE2-TICK-V1) · V1.7: confere o resultado mais rapido e o gale entra no tick seguinte possivel (NUVEM-CLIQUE2-RAPIDO-V1) · V1.6: opera a estrategia escolhida no catalogador (ficha + mercado + gatilho) · NUVEM-CLIQUE2-FIXA-V1 · V1.5: destrava o ligar quando ficou uma entrada antiga sem resultado ·  # V1.4: zerar com gale em andamento fica pendente e zera no fim da recuperação ·  # V1.3: cada pessoa escolhe os tipos de ficha ·  # V1.2: fichas Sobe/Desce de 1 tick + famílias ligadas pelo admin ·  # V1.1: zerar a sessão ·
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
         '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
@@ -373,6 +373,39 @@ class NuvemClique2(object):
             f = int(float(u['prox']) - agora) + 1
             u['fase'] = ('⏸ CICLO %d/%d em %d s · depois espera o HIT · recupera $%.2f' % (g['ciclo'], int(u.get('C') or 1), f, g['perda'])) if g['passo'] else 'próxima análise em %d s' % f
             return True
+        if u.get('vh_ok') and u.get('vh_real') and not g['passo']:   # VHIT-V1: a entrada real terminou → volta ao virtual
+            u['vh_ok'], u['vh_real'], u['vh_n'] = False, False, 0
+            self.op_log(conta, {'t': int(time.time()), 'aviso': '👻 Entrada real terminou: volta ao virtual (esperando %d %s seguido(s))' % (int(u.get('H') or 0), 'WIN' if u.get('Hm') == 'win' else 'LOSS')})
+        vh = u.get('vh')
+        if vh:   # VHIT-V1: operação virtual (sem dinheiro) com os gales, tick a tick
+            T = [x for x in list(TICKS[vh['mk']]) if x[0] > vh['ep']]
+            if not T:
+                return False
+            res = None
+            for x in T:
+                vh['ep'] = x[0]
+                if ok(vh['ct'], vh['bar'], x[1], x[2] if len(x) > 2 else None):
+                    res = 'w'; break
+                vh['niv'] += 1
+                if vh['niv'] > vh['gm']:
+                    res = 'l'; break
+            if not res:
+                u['fase'] = '👻 virtual · G%d em %s · %s' % (vh['niv'], vh['c'], NOME[vh['mk']])
+                return True
+            quer = 'win' if u.get('Hm') == 'win' else 'loss'
+            if quer == 'win':
+                conta_ok = res == 'w' and (u.get('Hw') != 'mao' or vh['niv'] == 0)
+            else:
+                conta_ok = res == 'l'
+            u['vh_n'] = int(u.get('vh_n') or 0) + 1 if conta_ok else 0
+            H = int(u.get('H') or 0)
+            u['vh'] = None
+            self.op_log(conta, {'t': int(time.time()), 'aviso': '👻 Virtual %s · %s → %s · %s %d de %d' % (
+                vh['c'], NOME[vh['mk']], ('WIN' + (' no G%d' % vh['niv'] if vh['niv'] else ' na mão')) if res == 'w' else 'LOSS', 'WIN' if quer == 'win' else 'LOSS', min(u['vh_n'], H), H)})
+            if u['vh_n'] >= H:
+                u['vh_ok'], u['vh_real'] = True, False
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 Hit no virtual: %d %s seguido(s) · a próxima entrada é REAL' % (H, 'WIN' if quer == 'win' else 'LOSS')})
+            return True
         e = u.get('esp')
         if e:   # esperando o HIT na jogada escolhida
             T = [x for x in list(TICKS[e['mk']]) if x[0] > e['ep']]
@@ -421,6 +454,11 @@ class NuvemClique2(object):
             j = u['ult']   # gale "Na mesma": a mesma jogada
         u['J'] = [{k: x[k] for k in ('mk', 'm', 'c', 'p', 'f')} for x in J]
         u['alvo'] = {k: j[k] for k in ('mk', 'm', 'c', 'ct', 'bar', 'p', 'f')}
+        if int(u.get('H') or 0) > 0 and not g['passo'] and not u.get('vh_ok'):   # VHIT-V1: ainda no virtual
+            T = TICKS[j['mk']]
+            u['vh'] = {'mk': j['mk'], 'c': j['c'], 'ct': j['ct'], 'bar': j['bar'], 'niv': 0, 'gm': self.gef(u), 'ep': T[-1][0] if T else 0}
+            u['fase'] = '👻 virtual · entrou em %s · %s (%d de %d)' % (j['c'], j['m'], int(u.get('vh_n') or 0), int(u.get('H') or 0))
+            return True
         k = int(u.get('k') or 0)
         if g.get('novo'):
             k = max(k, 2)
@@ -434,6 +472,8 @@ class NuvemClique2(object):
 
     def compra(self, conta, c, u, j):
         g, s = u['G_'], u.setdefault('sess', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0})
+        if u.get('vh_ok'):
+            u['vh_real'] = True   # VHIT-V1
         st = self.stake(u, j)
         L = float(u.get('L') or 0)
         if L > 0 and -s['pl'] + st > L + 1e-9:
@@ -713,7 +753,9 @@ def register_nuvem_clique2(app):
              'C': int(num(cf.get('C'), 1, 1, 10)), 'Cp': int(num(cf.get('Cp'), 0, 0, 900)), 'Cf': 'parar' if cf.get('Cf') == 'parar' else 'reset',
              'fu': {k: (cf.get('fu') or {}).get(k, True) is not False for k in FAM0},
              'pm': nv.cfg(conta).get('pm') or {}, 'sess': {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0}, 'travaOn': False, 'prox': 0, 'erros': 0,
-             'esp': None, 'an_t': 0, 'fase': 'ligando', 'saldo': float(info['saldo']) if info.get('saldo') is not None else None}
+             'esp': None, 'an_t': 0, 'fase': 'ligando',
+             'H': int(num(cf.get('H'), 0, 0, 10)), 'Hm': 'win' if cf.get('Hm') == 'win' else 'loss', 'Hw': 'mao' if cf.get('Hw') == 'mao' else 'gale',
+             'vh': None, 'vh_n': 0, 'vh_ok': False, 'vh_real': False, 'saldo': float(info['saldo']) if info.get('saldo') is not None else None}
         x = cf.get('fx')
         if isinstance(x, dict) and x.get('mk') in MERC and x.get('ct') in ('DIGITOVER', 'DIGITUNDER', 'DIGITEVEN', 'DIGITODD'):
             ct, bar = x['ct'], None
