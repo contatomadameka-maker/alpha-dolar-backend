@@ -23,13 +23,39 @@ except Exception:   # pragma: no cover
 import sala_precisao as SP
 import nuvem_precisao as NP
 
-VERSAO = 'NUVEM-GUARDIAO-V1'
+VERSAO = 'NUVEM-GUARDIAO-V2'   # V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
 P = 'nuvem_gd:'
 BRT = timezone(timedelta(hours=-3))
-FILAS = ['ou', 'o3', 'o4', 'sd', 'df']
-NOME = {'ou': 'Over 2 · Under 7', 'o3': 'Over 3 · Under 6', 'o4': 'Over 4 · Under 5', 'sd': 'Sobe / Desce', 'df': 'Differs'}
-PM0, PM_LIM, GTOP = NP.PM0, NP.PM_LIM, NP.GTOP
-r2, ceil2, f2, contrato = NP.r2, NP.ceil2, NP.f2, NP.contrato
+FILAS = ['pi', 'ou', 'o3', 'o4', 'sd', 'df']
+NOME = {'pi': 'Par / Ímpar', 'ou': 'Over 2 · Under 7', 'o3': 'Over 3 · Under 6', 'o4': 'Over 4 · Under 5', 'sd': 'Sobe / Desce', 'df': 'Differs'}
+PM0 = dict(NP.PM0, pi=0.83)
+PM_LIM = dict(NP.PM_LIM, pi=(0.5, 1.0))
+GTOP = dict(NP.GTOP, pi=3)
+r2, ceil2, f2 = NP.r2, NP.ceil2, NP.f2
+
+
+def contrato(fila, lado):
+    if fila == 'pi':   # V2: Par/Ímpar (sala de sinais do Alpha Sinais VIP)
+        return ('DIGITEVEN' if str(lado).upper() == 'PAR' else 'DIGITODD'), None
+    return NP.contrato(fila, lado)
+
+
+def som_ok(u):   # V2: estado do modo sombra (formato novo)
+    s = u.get('som')
+    if not isinstance(s, dict) or not isinstance(s.get('cnt'), dict):
+        s = u['som'] = {'cnt': {}, 'arm': [], 'ks': []}
+    return s
+
+
+def som_chave(u, fila):
+    return fila if u.get('somE') == 'sala' else '*'
+
+
+def som_liberado(u, fila):
+    if not int(u.get('somN') or 0):
+        return True
+    return som_chave(u, fila) in (som_ok(u).get('arm') or [])
+
 
 
 def log(*a):
@@ -101,6 +127,65 @@ def extrato(conta, tipo, p, pl):   # Extrato do admin (tabela operacoes do Supab
                 log('extrato', str(e)[:150])
                 time.sleep(3 + i * 5)
     threading.Thread(target=vai, daemon=True).start()
+
+
+PI = {'pid': None, 'pend': {}, 'ult': None, 'ok': False}
+
+
+def pi_ligada(kv):
+    try:
+        if kv.get('sala_dig:on') not in ('1', 'true', 'True'):
+            return False
+        lv = kv.jget('sala_dig:live') or {}
+        return time.time() - float(lv.get('tp') or 0) < 25
+    except Exception:
+        return False
+
+
+def liga_par_impar(nv):
+    """V2: a sala de Par/Ímpar (sala_digitos) não tem HOOKS: embrulha o on_tick dela (como o robô Sinais VIP faz)
+    e transforma o tick em eventos iguais aos das salas Precisão: 'entra' quando falta 1 tick para o resultado
+    (o mesmo momento em que o Sinais VIP compra) e 'res' no tick que decide."""
+    try:
+        import sala_digitos as SD
+    except Exception:
+        try:
+            from backend import sala_digitos as SD   # noqa
+        except Exception as e:
+            log('Par/Ímpar: sala não encontrada', e)
+            return False
+    orig = SD.Sala.on_tick
+    if getattr(orig, '_guardiao', False):
+        return True
+
+    def on_tick(self, sym, d, ep, _o=orig):
+        r = _o(self, sym, d, ep)
+        try:
+            PI['pid'] = os.getpid()
+            pend = PI['pend'].pop(sym, None)
+            if pend is not None:
+                k, g, lado, gm = pend
+                ok = (('PAR' if int(d) % 2 == 0 else 'IMPAR') == lado)
+                nv.evento({'ev': 'res', 'tipo': 'pi', 'k': k, 'g': g, 'ok': ok, 'fim': bool(ok or g >= gm), 'sym': sym, 'lado': lado, 'd': int(d), 't': time.time()})
+            st = self.st or {}
+            if st.get('fase') == 'entrada' and st.get('falta') == 1 and st.get('sym') == sym:
+                k = 'pi:%s:%s:%s' % (sym, st.get('k'), int(st.get('t_conf') or 0))
+                g = int(st.get('passo') or 0)
+                if PI['ult'] != (k, g):
+                    PI['ult'] = (k, g)
+                    gm = int((self.cfg or {}).get('gales', 3))
+                    lado = 'PAR' if st.get('lado') == 'PAR' else 'IMPAR'
+                    PI['pend'][sym] = (k, g, lado, gm)
+                    nv.evento({'ev': 'entra', 'tipo': 'pi', 'k': k, 'g': g, 'sym': sym, 'lado': lado, 'gmax': gm, 't': time.time()})
+        except Exception as e:
+            log('par/impar', e)
+        return r
+    on_tick._guardiao = True
+    on_tick._nuvem = getattr(orig, '_nuvem', False)
+    SD.Sala.on_tick = on_tick
+    PI['ok'] = True
+    log('Par/Ímpar ligado no rodízio (motor da sala de sinais VIP)')
+    return True
 
 
 def piso_degrau(u):
@@ -256,8 +341,27 @@ class Trabalhador(NP.Trabalhador):
 
 
 class NuvemGuardiao(object):
-    res_dia = NP.Nuvem.res_dia     # mesma leitura da sequência W/L das salas que o robô da Sala Precisão usa
-    seq_loss = NP.Nuvem.seq_loss
+    seq_loss = NP.Nuvem.seq_loss   # mesma leitura da sequência W/L das salas que o robô da Sala Precisão usa
+
+    def lado_ok(self, u, fila, lado):   # V2: só Over / só Under nas salas Over/Under
+        ld = u.get('lado') or 'os2'
+        if ld == 'os2' or fila not in ('ou', 'o3', 'o4'):
+            return True
+        return (ld == 'over') == ('OVER' in str(lado or ''))
+
+    def res_dia(self, fila, d):   # V2: Par/Ímpar lê o dia da sala de sinais VIP (com cache)
+        if fila != 'pi':
+            return NP.Nuvem.res_dia(self, fila, d)
+        c = getattr(self, '_pic', {}).get(d)
+        if c and time.time() - c[0] < 20:
+            return c[1]
+        h = self.kv.jget('sala_dig:dia:' + d) or {}
+        r = ''.join('W' if x.get('res') == 'win' else 'L' for x in (h.get('ciclos') or []) if x.get('res') in ('win', 'loss'))
+        h = None
+        if not hasattr(self, '_pic'):
+            self._pic = {}
+        self._pic[d] = (time.time(), r)
+        return r
 
     def __init__(self, sala):
         self.sala, self.kv = sala, KV()
@@ -350,9 +454,7 @@ class NuvemGuardiao(object):
                 txt = '✅ Parcela paga · falta %s em %d parcela(s)' % (f2(div).replace('+', ''), u['parc'])
         u['div'] = div
         u['ciclo'] = {}
-        som = u.setdefault('som', {'cnt': 0, 'real': False, 'ks': []})
-        if int(u.get('somN') or 0) and som.get('real') and div <= 0:
-            som['real'], som['cnt'] = False, 0
+        if self.som_fim(u, cc.get('fila')):
             txt = (txt + ' ' if txt else '') + '👻 Volta ao modo sombra: espera o próximo hit da sala.'
         if txt:
             self.avisa(u, conta, cc.get('k'), {'t': int(time.time()), 'aviso': txt})
@@ -378,9 +480,8 @@ class NuvemGuardiao(object):
             u['pausa_ate'] = time.time() + int(u['pausa']) * 60
             txt += ' · ⏸ pausa de %d min' % int(u['pausa'])
         u['ciclo'] = {}
-        som = u.setdefault('som', {'cnt': 0, 'real': False, 'ks': []})
-        if int(u.get('somN') or 0) and som.get('real') and float(u.get('div') or 0) <= 0:
-            som['real'], som['cnt'] = False, 0
+        self.som_fim(u, cc.get('fila'))
+        u['pul'], u['vl'] = 0, 0   # V2: conta de novo os sinais pulados / LOSS da sala antes de recuperar
         self.avisa(u, conta, cc.get('k'), {'t': int(time.time()), 'aviso': txt})
 
     def fecha_sem_compra(self, u, conta, cc):
@@ -391,27 +492,52 @@ class NuvemGuardiao(object):
         else:
             u['ciclo'] = {}
 
+    def som_fim(self, u, fila):
+        """depois de um ciclo real sem dívida: a sala (ou todas) volta para o modo sombra"""
+        if not int(u.get('somN') or 0) or float(u.get('div') or 0) > 0:
+            return False
+        som, ch = som_ok(u), som_chave(u, fila)
+        if ch in (som.get('arm') or []):
+            som['arm'] = [x for x in som['arm'] if x != ch]
+            som['cnt'][ch] = 0
+            return True
+        return False
+
     def sombra(self, u, conta, ev):
-        """modo sombra: conta os resultados da sala (nas salas marcadas) até dar o hit escolhido"""
+        """modo sombra: conta os resultados da sala até dar o hit escolhido.
+        somM 'entrada' = conta o SG de cada sinal · 'sinal' = conta o sinal inteiro (com os gales que você escolheu)
+        somE 'todas' = um contador para todas as salas · 'sala' = cada sala conta o seu e só ela fica liberada"""
         N = int(u.get('somN') or 0)
-        som = u.setdefault('som', {'cnt': 0, 'real': False, 'ks': []})
-        if not N or som.get('real'):
+        if not N:
             return
-        Gf = min(int(u.get('G') or 0), GTOP.get(ev['tipo'], 3))
+        som, fila = som_ok(u), ev['tipo']
+        ch = som_chave(u, fila)
+        if ch in (som.get('arm') or []):
+            return
         g, k = int(ev.get('g') or 0), ev.get('k')
         if k in (som.get('ks') or []):
             return
-        if ev['ok'] and g <= Gf:
-            r = 'win'
-        elif (not ev['ok'] and g >= Gf) or ev.get('fim'):
-            r = 'loss'
+        if u.get('somM') == 'entrada':
+            if g != 0:
+                return
+            r = 'win' if ev['ok'] else 'loss'
         else:
-            return
-        som['ks'] = ((som.get('ks') or []) + [k])[-12:]
-        som['cnt'] = int(som.get('cnt') or 0) + 1 if r == (u.get('somT') or 'loss') else 0
-        if som['cnt'] >= N:
-            som['real'], som['cnt'] = True, 0
-            self.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 Hit da sombra: a sala deu %d %s seguido(s) · a próxima entrada é real' % (N, (u.get('somT') or 'loss').upper())})
+            Gf = min(int(u.get('G') or 0), GTOP.get(fila, 3))
+            if ev['ok'] and g <= Gf:
+                r = 'win'
+            elif (not ev['ok'] and g >= Gf) or ev.get('fim'):
+                r = 'loss'
+            else:
+                return
+        som['ks'] = ((som.get('ks') or []) + [k])[-20:]
+        c = som['cnt']
+        c[ch] = int(c.get(ch) or 0) + 1 if r == (u.get('somT') or 'loss') else 0
+        if c[ch] >= N:
+            c[ch] = 0
+            som['arm'] = (som.get('arm') or []) + [ch]
+            oq = 'entrada(s) (SG)' if u.get('somM') == 'entrada' else 'sinal(is) inteiro(s)'
+            self.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 Hit da sombra: %s deu %d %s %s seguido(s) · a próxima entrada %s é real' % (
+                NOME.get(fila, fila) if ch != '*' else 'a sala', N, (u.get('somT') or 'loss').upper(), oq, ('em ' + NOME.get(fila, fila)) if ch != '*' else 'de qualquer sala')})
 
     # ---------- eventos da sala ----------
     def evento(self, ev):
@@ -433,7 +559,11 @@ class NuvemGuardiao(object):
         s = u.setdefault('sessao', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0, 'pico': 0.0, 'maxst': 0.0})
         if ev['ev'] == 'res':
             if not (cc.get('aberto') and cc.get('k') == ev['k']):
+                if not self.lado_ok(u, fila, ev.get('lado')):
+                    return
                 self.sombra(u, conta, ev)
+                if float(u.get('div') or 0) > 0 and ev.get('fim') and not ev['ok']:
+                    u['vl'] = int(u.get('vl') or 0) + 1   # V2: a sala deu LOSS enquanto o robô espera para recuperar
                 self.salva(conta, u)
                 return
             if cc.get('g') != ev['g']:
@@ -488,13 +618,28 @@ class NuvemGuardiao(object):
             if time.time() < float(u.get('pausa_ate') or 0):
                 self.salva(conta, u)
                 return
+            if not self.lado_ok(u, fila, ev.get('lado')):
+                return
             esp = int(u.get('espera') or 0)
             if esp > 0 and self.seq_loss(fila) < esp:
                 return
-            som = u.setdefault('som', {'cnt': 0, 'real': False, 'ks': []})
-            if int(u.get('somN') or 0) and not som.get('real'):
+            if not som_liberado(u, fila):
                 return
             div = float(u.get('div') or 0)
+            if div > 0:   # V2: antes de recuperar: esperar N LOSS da sala e/ou pular N sinais
+                rl = int(u.get('recL') or 0)
+                if rl and int(u.get('vl') or 0) < rl:
+                    if not u.get('avR'):
+                        u['avR'] = 1
+                        self.salva(conta, u)
+                        self.op_log(conta, {'t': int(time.time()), 'aviso': '⏳ Recuperação esperando a sala dar %d LOSS (%d de %d)' % (rl, int(u.get('vl') or 0), rl)})
+                    return
+                if int(u.get('pul') or 0) < int(u.get('pulo') or 0):
+                    u['pul'] = int(u.get('pul') or 0) + 1
+                    self.salva(conta, u)
+                    self.op_log(conta, {'t': int(time.time()), 'aviso': '⏭ Pulou o sinal %s de %s (pulo %d de %d antes de recuperar)' % (ev['lado'], NOME.get(fila, fila), u['pul'], int(u['pulo']))})
+                    return
+                u['avR'] = 0
             mx = int(u.get('nsin') or 0)
             if mx > 0 and div <= 0 and int(s.get('sinais') or 0) >= mx:
                 return
@@ -517,7 +662,8 @@ class NuvemGuardiao(object):
             else:
                 tag = ''
                 s['sinais'] = int(s.get('sinais') or 0) + 1
-            gmax = min(int(u.get('G') or 0), GTOP.get(fila, 3), int(ev.get('gmax') if ev.get('gmax') is not None else 3))
+            Gu = int(u.get('G') or 0) if (alvo <= 0 or int(u.get('Gr', -1)) < 0) else int(u['Gr'])   # V2: gales na recuperação
+            gmax = min(Gu, GTOP.get(fila, 3), int(ev.get('gmax') if ev.get('gmax') is not None else 3))
             cc = {'k': ev['k'], 'fila': fila, 'g': 0, 'perda': 0.0, 'alvo': alvo, 'gmax': gmax, 'tag': tag}
         else:
             if cc.get('k') != ev['k'] or not cc.get('aberto') or cc.get('g') != g - 1:
@@ -557,7 +703,7 @@ class NuvemGuardiao(object):
         """no processo que lê os ticks da sala: mantém um trabalhador para quem está ligado ou tem contrato aberto"""
         while True:
             try:
-                if self.sala.pid == os.getpid():
+                if self.sala.pid == os.getpid() or PI.get('pid') == os.getpid():
                     for conta in self.lista():
                         u = self.cfg(conta)
                         if (self.ligado(conta) or u.get('abertos')) and conta not in self.trab:
@@ -571,6 +717,10 @@ def register_nuvem_guardiao(app, sala):
     from flask import request, jsonify
     nv = NuvemGuardiao(sala)
     SP.HOOKS.append(nv.evento)
+    try:
+        liga_par_impar(nv)
+    except Exception as e:
+        log('ponte Par/Ímpar', e)
     threading.Thread(target=nv.vigia, daemon=True).start()
     cache, sald, cids, slc = {}, {}, {}, {}
 
@@ -638,6 +788,23 @@ def register_nuvem_guardiao(app, sala):
         out = {}
         esp = int((u or {}).get('espera') or 0)
         for fl in FILAS:
+            if fl == 'pi':
+                try:
+                    lv = nv.kv.jget('sala_dig:live') or {}
+                    lig = pi_ligada(nv.kv)
+                    fz = lv.get('fase') or 'livre'
+                    if fz == 'livre':
+                        fz = 'pausa' if float(lv.get('pausa_ate') or 0) > time.time() else 'busca'
+                    x = {'ligada': lig, 'fase': fz if lig else 'desligada', 'sym': lv.get('sym'), 'lado': lv.get('lado'), 'dig': 0, 'confirma': 0, 'gmax': 3, 'paga': PM0['pi'], 'ponte': PI['ok']}
+                    if esp > 0:
+                        c = slc.get(fl)
+                        if not c or time.time() - c[0] > 15:
+                            c = slc[fl] = (time.time(), nv.seq_loss(fl))
+                        x['seq_loss'] = c[1]
+                    out[fl] = x
+                except Exception as e:
+                    out[fl] = {'ligada': False, 'fase': 'erro', 'erro': str(e)[:60]}
+                continue
             try:
                 sn = nv.kv.jget(SP.P + fl + ':snap') or {}
                 lig = bool(sala.ligada(fl))
@@ -690,7 +857,7 @@ def register_nuvem_guardiao(app, sala):
         mot = [f for f in FILAS if f in (cf.get('motores') or [])]
         if not mot:
             return jsonify({'ok': False, 'erro': 'marque pelo menos uma sala no rodízio'}), 400
-        vivas = [f for f in mot if sala.ligada(f)]
+        vivas = [f for f in mot if (pi_ligada(nv.kv) if f == 'pi' else sala.ligada(f))]
         if not vivas:
             return jsonify({'ok': False, 'erro': 'as salas marcadas estão desligadas agora'}), 400
         u = nv.cfg(conta)
@@ -719,6 +886,10 @@ def register_nuvem_guardiao(app, sala):
                   'ciclo': {}, 'abertos': [], 'avp': [], 'erros': 0, 'div': 0.0, 'parc': 0, 'parcTot': 0, 'pausa_ate': 0, 'pm': u.get('pm') or {},
                   'dia': hoje(), 'cicd': int(u.get('cicd') or 0) if manter else 0})
         u.pop('pararCiclo', None)
+        u.update({'lado': cf.get('lado') if cf.get('lado') in ('os2', 'over', 'under') else 'os2', 'pulo': int(num(cf.get('pulo'), 0, 0, 6)),
+                  'recL': int(num(cf.get('recL'), 0, 0, 6)), 'Gr': int(num(cf.get('Gr'), -1, -1, 3)),
+                  'somM': 'entrada' if cf.get('somM') == 'entrada' else 'sinal', 'somE': 'sala' if cf.get('somE') == 'sala' else 'todas',
+                  'som': {'cnt': {}, 'arm': [], 'ks': []}, 'pul': 0, 'vl': 0, 'avR': 0})
         if d.get('forca'):
             u['cicd'] = 0
         u['base_pct'] = num(cf.get('Pp'), 0, 0, 20) if cf.get('Em') == 'pct' else 0
@@ -742,7 +913,13 @@ def register_nuvem_guardiao(app, sala):
                   ('teto %g%% ($%.2f)' % (u['teto_pct'], teto(u))) if u['teto_pct'] else 'sem teto',
                   'meta $%.2f · limite $%.2f' % (u['tp'], u['sl'])]
         if u['somN']:
-            partes.append('sombra: %d %s da sala' % (u['somN'], u['somT'].upper()))
+            partes.append('sombra: %d %s %s%s' % (u['somN'], u['somT'].upper(), 'de entrada (SG)' if u['somM'] == 'entrada' else 'de sinal inteiro', ' · cada sala conta o seu' if u['somE'] == 'sala' else ''))
+        if u['lado'] != 'os2':
+            partes.append('só ' + u['lado'].upper())
+        if u['pulo'] or u['recL']:
+            partes.append('antes de recuperar: ' + ' e '.join(([('pula %d sinal(is)' % u['pulo'])] if u['pulo'] else []) + ([('espera %d LOSS da sala' % u['recL'])] if u['recL'] else [])))
+        if u['Gr'] >= 0 and u['Gr'] != G:
+            partes.append(('recuperação até G%d' % u['Gr']) if u['Gr'] else 'recuperação sem gale')
         if ag:
             partes.append('agenda ' + ' e '.join('%s–%s' % (hm(i), hm(f)) for i, f in ag))
         nv.op_log(conta, {'t': int(time.time()), 'aviso': ' · '.join(partes)})
