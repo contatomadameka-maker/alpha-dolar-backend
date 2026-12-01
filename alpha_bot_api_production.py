@@ -3923,6 +3923,27 @@ def admin_ao_vivo():
                 marca(c, _nb3.get(c), 'real' if _u3.get('tipo') == 'real' else 'demo', _nome)
     except Exception as e:
         print('AO-VIVO nuvem2:', e)
+    try:   # AOVIVO-PRECISAO-V1: robôs da Sala Precisão ligados (cada sala, demo e real)
+        import redis as _redis4
+        r4_ = _redis4.from_url(os.environ.get('REDIS_URL', ''), decode_responses=True, socket_timeout=3)
+        _NF = {'ou': 'Over/Under', 'df': 'Differs', 'sd': 'Sobe/Desce', 'o3': 'Over 3/Under 6', 'o4': 'Over 4/Under 5'}
+        _nl4 = [c for c in (_j.loads(r4_.get('nuvem_pr:lista') or '[]') or []) if ':' in c and r4_.get('nuvem_pr:on:' + c) == '1']
+        _ids4 = sorted(set(c.split(':')[0] for c in _nl4))
+        _nb4 = {}
+        if _ids4:
+            try:
+                _nb4 = {str(x.get('deriv_id')): x.get('bot_name') for x in (_ledger_supa_req('clientes?select=deriv_id,bot_name&deriv_id=in.(' + ','.join(_ids4) + ')&limit=500') or [])}
+            except Exception:
+                _nb4 = {}
+        for c in _nl4:
+            try:
+                _u4 = _j.loads(r4_.get('nuvem_pr:u:' + c) or '{}')
+            except Exception:
+                _u4 = {}
+            did, fl = c.split(':')[0], c.split(':')[1]
+            marca(did, _nb4.get(did), 'real' if _u4.get('tipo') == 'real' else 'demo', 'Sinais Precisão · %s (nuvem)' % _NF.get(fl, fl))
+    except Exception as e:
+        print('AO-VIVO precisao:', e)
     try:
         desde = (_dt.utcnow() - _td(minutes=3)).strftime('%Y-%m-%dT%H:%M:%S')  # AOVIVO-CONTA-V3: ultimos 3 min
         ops = _ledger_supa_req('operacoes?select=deriv_id,cliente_id,bot_name,ferramenta,conta&criado_em=gte.' + desde + '&limit=1000') or []
