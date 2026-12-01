@@ -808,6 +808,24 @@ def register_nuvem_precisao(app, sala):
         return info, None
 
     cids = {}
+    sald = {}
+
+    def saldo_agora(d, info):   # SALDO-AGORA-V1: o saldo da conta lido de novo a cada 15 s (antes ficava até 10 min parado)
+        tok, conta = str(d.get('token') or '').strip(), str(d.get('conta') or '').strip()
+        h = hashlib.sha256((tok + '|' + conta).encode()).hexdigest()
+        c = sald.get(h)
+        if c and time.time() - c[0] < 15:
+            return c[1]
+        try:
+            ac = [a for a in contas_do_token(tok) if str(a.get('account_id')) == conta]
+            v = ac[0].get('balance') if ac else info.get('saldo')
+        except Exception:
+            v = info.get('saldo')
+        if len(sald) > 2000:
+            sald.clear()
+        sald[h] = (time.time(), v)
+        return v
+
 
     def ids_do_token(tok):   # V2.4: todas as contas deste login (cache 10 min)
         h = hashlib.sha256(tok.encode()).hexdigest()
@@ -998,7 +1016,7 @@ def register_nuvem_precisao(app, sala):
         except Exception:
             n = 60
         return jsonify({'ok': True, 'versao': VERSAO, 'cfg': {k: v for k, v in u.items() if k != 'tok'} if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:n],
-                        'saldo': info.get('saldo'), 'tipo': info.get('tipo'), 'todas': resumo(str(d['conta']))})
+                        'saldo': saldo_agora(d, info), 'tipo': info.get('tipo'), 'todas': resumo(str(d['conta']))})
 
     @app.route('/api/admin/sala-precisao/robos-dia', methods=['GET'])
     def _npr_robos_dia():   # V2.14: o resultado dos seus robôs por dia (demo e real separados) e o acumulado
