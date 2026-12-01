@@ -249,7 +249,7 @@ class Fila(object):
 
 # ---------- SALA-PRECISAO-V5: Telegram (grupo com tópicos; usa o mesmo bot da sala de Par/Ímpar) ----------
 TG0 = {'chat': -1005963044454, 'top': {'ou': 2, 'df': 3, 'sd': 4, 'av': 5, 'o3': 357, 'o4': 360}, 'link': 'https://t.me/+p6UQTtUJ5wg0YmIx',
-       'pagina': 'https://alphadolar.online/sala-precisao-amostra.html'}
+       'pagina': 'https://alphadolar.online/sala-precisao.html'}
 CAB = {'ou': '⇅ OVER / UNDER', 'df': '≠ DIFFERS', 'sd': '↗ SOBE / DESCE', 'o3': '⇅ OVER 3 / UNDER 6', 'o4': '⚖️ OVER 4 / UNDER 5'}
 PLACAR_H = ('10:30', '14:30', '18:30', '22:30')
 

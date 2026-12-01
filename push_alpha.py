@@ -34,7 +34,7 @@ ROBOS = [
     ('nuvem_pulso', 'NuvemPulso', 'pulso', 'Alpha Pulso', '/bot-pulso.html'),
     ('nuvem_auto', 'NuvemAuto', 'auto', 'Alpha Automação', '/bot-automacao.html'),
     ('nuvem_digitos', 'Nuvem', 'digitos', 'Alpha Sinais VIP (robô)', '/bot-sinais-vip.html'),
-    ('nuvem_precisao', 'Nuvem', 'precisao', 'Alpha Sinais Precisão (robô)', '/sala-precisao-amostra.html'),   # PUSH-PRECISAO-V1
+    ('nuvem_precisao', 'Nuvem', 'precisao', 'Alpha Sinais Precisão (robô)', '/sala-precisao.html'),   # PUSH-PRECISAO-V1
     ('nuvem_guardiao', 'NuvemGuardiao', 'guardiao', 'Alpha Guardião', '/bot-guardiao.html'),   # PUSH-GUARDIAO-V1
 ]
 SALA_URL = '/bot-sinais-vip.html'
@@ -482,7 +482,7 @@ def _gancho_sala(cls):
     return True
 
 
-PREC_URL, _PREC_LADO = '/sala-precisao-amostra.html', {}
+PREC_URL, _PREC_LADO = '/sala-precisao.html', {}
 
 
 def _aviso_precisao(ev):   # PUSH-PRECISAO-V1: sinais e resultados da Sala Precisao (quem marcou no sino)

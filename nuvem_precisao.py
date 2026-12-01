@@ -41,6 +41,13 @@ def acesso_cfg(kv=None):
 
 
 def liberado(contas, kv=None):
+    try:   # PRECISAO-ABERTA-V1: liberado para todos (o admin pode fechar de novo gravando nuvem_pr:fechado = 1 no Redis)
+        k = kv or _KVA['kv'] or KV()
+        _KVA['kv'] = k
+        if k.get(P + 'fechado') != '1':
+            return True
+    except Exception:
+        return True
     a = acesso_cfg(kv)
     return a['todos'] or any(str(c) in a['ids'] for c in (contas or []))
 
