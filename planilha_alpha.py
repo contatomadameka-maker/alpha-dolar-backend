@@ -104,6 +104,21 @@ def register_planilha(app):
             kv.jset('planilha:itens:' + p, itens)
         return jsonify({'ok': True, 'item': it, 'itens': itens})
 
+    @app.route('/api/planilha/oferta', methods=['POST'])
+    def _pl_oferta():   # PLANILHA-OFERTA-V1: o aviso "aplicar na planilha" de uma sessão aparece uma vez só por conta (PC ou celular, o primeiro que abrir)
+        d = request.get_json(silent=True) or {}
+        p, err = pessoa(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        sid = str(d.get('sid') or '').strip()[:160]
+        if not sid:
+            return jsonify({'ok': True, 'mostrar': True})
+        itens, _ = le(p)
+        if any(x.get('sid') == sid for x in itens):
+            return jsonify({'ok': True, 'mostrar': False, 'motivo': 'ja_na_planilha'})
+        novo = kv.setnx('planilha:oferta:%s:%s' % (p, hashlib.sha1(sid.encode()).hexdigest()), '1', 86400 * 30)
+        return jsonify({'ok': True, 'mostrar': bool(novo), 'motivo': '' if novo else 'ja_oferecido'})
+
     @app.route('/api/planilha/del', methods=['POST'])
     def _pl_del():
         d = request.get_json(silent=True) or {}
