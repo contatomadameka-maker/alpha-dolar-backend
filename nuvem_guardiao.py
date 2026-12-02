@@ -23,7 +23,7 @@ except Exception:   # pragma: no cover
 import sala_precisao as SP
 import nuvem_precisao as NP
 
-VERSAO = 'NUVEM-GUARDIAO-V2.2'   # V2.2: trava em degraus estrita (não entra se a perda daquela entrada levaria o lucro abaixo do garantido) · V2.1: painel do Guardião no admin · V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
+VERSAO = 'NUVEM-GUARDIAO-V2.3'   # V2.3: DESENCONTRAR DA SALA (opcional): entra 1 tick depois do sinal e faz os próprios gales tick a tick, pelo resultado do próprio contrato · V2.2: trava em degraus estrita (não entra se a perda daquela entrada levaria o lucro abaixo do garantido) · V2.1: painel do Guardião no admin · V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
 P = 'nuvem_gd:'
 BRT = timezone(timedelta(hours=-3))
 FILAS = ['pi', 'ou', 'o3', 'o4', 'sd', 'df']
@@ -223,6 +223,8 @@ class Trabalhador(NP.Trabalhador):
         cc0 = u.get('ciclo') or {}
         if cc0.get('k') != job['k'] or cc0.get('g') != job['g'] or not cc0.get('aberto'):
             return self.nv.op_log(self.conta, {'t': int(time.time()), 'aviso': '%s cancelado: a sala já tinha seguido.' % ('O SG' if not job['g'] else 'O G%d' % job['g'])})
+        if job.get('adiar'):   # V2.3: desencontrado da sala -> compra um tick depois do sinal
+            time.sleep(max(0.0, min(3.0, float(job['t']) - time.time())))
         lim = 0.8 if str(job['sym']).startswith('1HZ') else 1.7
         if time.time() - job['t'] > lim:
             return self.perdeu_entrada(job, '%s perdida: o servidor atrasou (o tick já tinha passado)' % ('Entrada' if not job['g'] else 'G%d' % job['g']))
@@ -304,6 +306,8 @@ class Trabalhador(NP.Trabalhador):
                 if p.get('cid'):
                     extrato(str(u.get('conta') or self.conta.split(':')[0]), u.get('tipo'), p, pl)
                 self.nv.diario(p.get('fila'), u.get('tipo') == 'real', pl)
+                if u.get('des'):
+                    self.nv.des_res(u, self.conta, p, pl)   # V2.3
                 D = float(u.get('degrau') or 0)
                 if D > 0 and math.floor(s['pico'] / D + 1e-9) > math.floor(p0 / D + 1e-9):
                     self.nv.op_log(self.conta, {'t': int(time.time()), 'aviso': '🔒 Degrau: o lucro passou de %s · o Guardião garante %s' % (f2(math.floor(s['pico'] / D + 1e-9) * D), f2(piso_degrau(u)))})
@@ -566,6 +570,8 @@ class NuvemGuardiao(object):
                     u['vl'] = int(u.get('vl') or 0) + 1   # V2: a sala deu LOSS enquanto o robô espera para recuperar
                 self.salva(conta, u)
                 return
+            if u.get('des'):   # V2.3: o ciclo segue o resultado do próprio contrato (tick seguinte), não o da sala
+                return
             if cc.get('g') != ev['g']:
                 return
             if cc.get('comprou') != ev['g']:
@@ -666,6 +672,8 @@ class NuvemGuardiao(object):
             gmax = min(Gu, GTOP.get(fila, 3), int(ev.get('gmax') if ev.get('gmax') is not None else 3))
             cc = {'k': ev['k'], 'fila': fila, 'g': 0, 'perda': 0.0, 'alvo': alvo, 'gmax': gmax, 'tag': tag}
         else:
+            if u.get('des'):   # V2.3: desencontrado faz os próprios gales
+                return
             if cc.get('k') != ev['k'] or not cc.get('aberto') or cc.get('g') != g - 1:
                 return
             if g > int(cc.get('gmax') or 0):
@@ -705,7 +713,52 @@ class NuvemGuardiao(object):
         u['ciclo'] = cc
         s['maxst'] = max(float(s.get('maxst') or 0), st)
         self.salva(conta, u)
-        self.trabalhador(conta).q.put({'fila': fila, 'k': ev['k'], 'g': g, 'sym': ev['sym'], 'lado': ev['lado'], 'stake': st, 'tag': tag, 't': ev.get('t') or time.time()})
+        job = {'fila': fila, 'k': ev['k'], 'g': g, 'sym': ev['sym'], 'lado': ev['lado'], 'stake': st, 'tag': tag, 't': ev.get('t') or time.time()}
+        if u.get('des'):   # V2.3: um tick depois do sinal (1 s nos mercados 1s, 2 s nos outros)
+            job['t'] = float(job['t']) + (1.0 if str(ev['sym']).startswith('1HZ') else 2.0)
+            job['adiar'] = True
+        self.trabalhador(conta).q.put(job)
+
+    def des_res(self, u, conta, p, pl):
+        """V2.3 desencontrado: resultado do próprio contrato -> ganha, faz o próximo gale no tick seguinte ou fecha o ciclo"""
+        cc = u.get('ciclo') or {}
+        if not (cc.get('aberto') and cc.get('k') == p.get('k') and int(cc.get('g') or 0) == int(p.get('g') or 0)):
+            return
+        if pl > 0:
+            return self.ganhou(u, conta, cc)
+        g = int(cc.get('g') or 0)
+        if u.get('travaOn'):
+            u['ciclo'] = {}
+            u['pararCiclo'] = '🔒 TRAVA DE LUCRO: perdeu o %s depois de passar de %d%% da meta · parou sem fazer os gales e segurou o lucro' % ('SG' if not g else 'G%d' % g, int(u.get('trava') or 0))
+            return
+        cc['perda'] = r2(float(cc.get('perda') or 0) + float(cc.get('ult') or 0))
+        g += 1
+        if g > int(cc.get('gmax') or 0):
+            return self.perdeu(u, conta, cc)
+        fila, alvo, tt = cc.get('fila'), float(cc.get('alvo') or 0), teto(u)
+        st = self.stake(u, fila, float(cc['perda']), alvo)
+        if tt > 0 and st > tt + 1e-9:
+            return self.perdeu(u, conta, cc, assumido='🛡 Teto de %s: o G%d pediria %s · perda de $%.2f assumida, sem perseguir (volta à entrada inicial)' % (
+                f2(tt).replace('+', ''), g, f2(st).replace('+', ''), float(cc['perda'])))
+        s = u.setdefault('sessao', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0, 'pico': 0.0, 'maxst': 0.0})
+        Pl = float(s.get('pl') or 0) - sum(float(x['stake']) for x in (u.get('abertos') or []))
+        sl, pz = float(u.get('sl') or 0), piso_degrau(u)
+        if sl > 0 and -Pl + st > sl + 1e-9:
+            u['ciclo'] = {}
+            u['pararCiclo'] = '⛔ o G%d ($%.2f) passaria do seu limite de perda ($%.2f)' % (g, st, sl)
+            return
+        if pz > 0 and Pl - st < pz - 1e-9:
+            u['ciclo'] = {}
+            u['pararCiclo'] = '🔒 TRAVA EM DEGRAUS: o G%d de $%.2f poderia levar o lucro abaixo do garantido (%s)' % (g, st, f2(pz))
+            return
+        if st * 2 > 9990 and fila != 'df':
+            u['ciclo'] = {}
+            u['pararCiclo'] = 'PARADO: a entrada de $%.2f passaria do limite da Deriv por operação' % st
+            return
+        cc.update({'g': g, 'ult': st, 'aberto': True, 'comprou': None, 't': time.time()})
+        u['ciclo'] = cc
+        s['maxst'] = max(float(s.get('maxst') or 0), st)
+        self.trabalhador(conta).q.put({'fila': fila, 'k': cc['k'], 'g': g, 'sym': cc.get('sym'), 'lado': cc.get('lado'), 'stake': st, 'tag': 'G%d' % g, 't': time.time()})
 
     def vigia(self):
         """no processo que lê os ticks da sala: mantém um trabalhador para quem está ligado ou tem contrato aberto"""
@@ -897,7 +950,7 @@ def register_nuvem_guardiao(app, sala):
         u.update({'lado': cf.get('lado') if cf.get('lado') in ('os2', 'over', 'under') else 'os2', 'pulo': int(num(cf.get('pulo'), 0, 0, 6)),
                   'recL': int(num(cf.get('recL'), 0, 0, 6)), 'Gr': int(num(cf.get('Gr'), -1, -1, 3)),
                   'somM': 'entrada' if cf.get('somM') == 'entrada' else 'sinal', 'somE': 'sala' if cf.get('somE') == 'sala' else 'todas',
-                  'som': {'cnt': {}, 'arm': [], 'ks': []}, 'pul': 0, 'vl': 0, 'avR': 0})
+                  'som': {'cnt': {}, 'arm': [], 'ks': []}, 'pul': 0, 'vl': 0, 'avR': 0, 'des': 1 if str(cf.get('des') or '0') in ('1', 'true', 'True') else 0})   # V2.3
         if d.get('forca'):
             u['cicd'] = 0
         u['base_pct'] = num(cf.get('Pp'), 0, 0, 20) if cf.get('Em') == 'pct' else 0
@@ -924,6 +977,8 @@ def register_nuvem_guardiao(app, sala):
             partes.append('sombra: %d %s %s%s' % (u['somN'], u['somT'].upper(), 'de entrada (SG)' if u['somM'] == 'entrada' else 'de sinal inteiro', ' · cada sala conta o seu' if u['somE'] == 'sala' else ''))
         if u['lado'] != 'os2':
             partes.append('só ' + u['lado'].upper())
+        if u.get('des'):
+            partes.append('desencontrado da sala (1 tick depois, gales próprios)')
         if u['pulo'] or u['recL']:
             partes.append('antes de recuperar: ' + ' e '.join(([('pula %d sinal(is)' % u['pulo'])] if u['pulo'] else []) + ([('espera %d LOSS da sala' % u['recL'])] if u['recL'] else [])))
         if u['Gr'] >= 0 and u['Gr'] != G:
