@@ -18,7 +18,7 @@ except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 import sala_precisao as SP
 
-VERSAO = 'NUVEM-PRECISAO-V2.14'   # V2.14: resultado dos robôs por dia (demo e real) no admin · V2.13: o aviso de ciclo perdido entra no registro depois do resultado do último contrato · V2.12: começar depois de / recuperar depois de até 6 LOSS da sala · V2.11: trava de lucro para no primeiro LOSS sem fazer os gales · V2.10: fora do processo da sala lê o dia do Redis (sem guardar cópia) · V2.9: estatística 'depois de N LOSS' e 'LOSS seguidos' leem só a sequência W/L (antes carregavam 30 dias inteiros na memória) · V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
+VERSAO = 'NUVEM-PRECISAO-V2.15'   # V2.15: trava em degraus (a cada +$D de lucro guarda 50%; não entra se a entrada puder descer abaixo do piso) · V2.14: resultado dos robôs por dia (demo e real) no admin · V2.13: o aviso de ciclo perdido entra no registro depois do resultado do último contrato · V2.12: começar depois de / recuperar depois de até 6 LOSS da sala · V2.11: trava de lucro para no primeiro LOSS sem fazer os gales · V2.10: fora do processo da sala lê o dia do Redis (sem guardar cópia) · V2.9: estatística 'depois de N LOSS' e 'LOSS seguidos' leem só a sequência W/L (antes carregavam 30 dias inteiros na memória) · V2.8: começar depois de N LOSS da sala, recuperar depois de N LOSS da sala ou de X minutos, entrada em % da banca, estatística 'depois de N LOSS' (30 dias) · V2.7: robôs das salas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4) · V2.6: Extrato separa as 3 salas (precisao-ou/df/sd) + histórico da noite volta ao Extrato + 🌙 Noites dos robôs no admin · V2.5: cada contrato entra no Extrato do admin (operacoes, ferramenta 'precisao'), sem feed público enquanto está em teste · V2.4: robô em teste: só contas liberadas (admin) · V2.3: erro na compra não trava mais o robô (registra o motivo e libera o sinal) + destrava sinal sem resposta · V2.2: Robô x Sala (cada contrato da nuvem comparado com o tick e o resultado da sala, no admin) · V2.1: avisa no registro quando o contrato da Deriv deu diferente da sala
 P = 'nuvem_pr:'
 BRT = timezone(timedelta(hours=-3))
 PM0 = {'ou': 0.337, 'df': 0.053, 'sd': 0.797, 'o3': 0.547, 'o4': 0.83}
@@ -201,6 +201,14 @@ def r2(v):
 
 def ceil2(v):
     return math.ceil(float(v) * 100 - 1e-6) / 100.0
+
+
+def piso_deg(u):   # V2.15: trava em degraus — piso = 50% do último degrau atingido pelo maior lucro da sessão
+    D = float(u.get('D') or 0)
+    pico = float((u.get('sessao') or {}).get('pico') or 0)
+    if D <= 0 or pico < D - 1e-9:
+        return 0.0
+    return r2(math.floor(pico / D + 1e-9) * D * 0.5)
 
 
 def f2(v):
@@ -388,6 +396,12 @@ class Trabalhador(object):
                     continue
                 s['pl'], s['n'] = r2(s['pl'] + pl), s['n'] + 1
                 s['w' if pl > 0 else 'l'] += 1
+                if float(u.get('D') or 0) > 0:   # V2.15: trava em degraus
+                    s['pico'] = max(float(s.get('pico') or 0), s['pl'])
+                    _pz = piso_deg(u)
+                    if _pz > float(s.get('piso') or 0) + 1e-9:
+                        s['piso'] = _pz
+                        self.nv.op_log(self.conta, {'t': int(time.time()), 'aviso': '🪜 Degrau: o lucro chegou a %s · o robô guarda %s (não faz entrada que possa descer abaixo disso)' % (f2(s['pico']), f2(_pz))})
                 self.nv.op_log(self.conta, {'t': int(time.time()), 'sym': p['sym'], 'lado': p['lado'], 'g': p['g'], 'stake': p['stake'], 'pl': pl, 'cid': p['cid']})
                 sala_ok = (u.get('sv') or {}).get('%s|%s' % (p.get('k'), p.get('g')))
                 if p.get('cid'):
@@ -742,6 +756,12 @@ class Nuvem(object):
             self.salva(conta, u)
             threading.Thread(target=self.para, args=(conta, '⛔ a próxima entrada ($%.2f) passaria do seu limite de perda ($%.2f) · resultado %s' % (st, sl, f2(Pl))), daemon=True).start()
             return
+        _pz = piso_deg(u)
+        if _pz > 0 and Pl - st < _pz - 1e-9:   # V2.15: a entrada poderia levar a sessão para baixo do piso
+            u['ciclo'] = {}
+            self.salva(conta, u)
+            threading.Thread(target=self.para, args=(conta, '🪜 TRAVA EM DEGRAUS: guardou %s · a próxima entrada ($%.2f) poderia descer abaixo de %s' % (f2(Pl), st, f2(_pz))), daemon=True).start()
+            return
         if g == 0 and tp > 0 and Pl >= tp and not cc.get('perdeu'):
             threading.Thread(target=self.para, args=(conta, '🎯 META ATINGIDA: %s' % f2(Pl)), daemon=True).start()
             return
@@ -958,6 +978,7 @@ def register_nuvem_precisao(app, sala):
                   'sessao': {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0, 'ini': int(time.time())}, 'ciclo': {}, 'abertos': [], 'erros': 0,
                   'pm': u.get('pm') or {}})
         u['espera'] = int(num(cf.get('esp'), 0, 0, 6))   # V2.8
+        u['D'] = num(cf.get('D'), 0, 0, 1000)   # V2.15: trava em degraus
         u['cp'] = str(cf.get('cp') or '') if str(cf.get('cp') or '') in ('l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'm1', 'm3', 'm5', 'm10', 'm15') else ''
         u['base_pct'] = num(cf.get('P'), 0, 0, 20) if cf.get('Em') == 'pct' else 0
         if u['base_pct'] > 0:
