@@ -20,7 +20,7 @@ import os, json, time, math, queue, hashlib, threading, atexit, traceback
 import urllib.request, urllib.error
 from datetime import datetime, timezone, timedelta
 
-VERSAO = 'NUVEM-DIGITOS-V1.11'  # V1.11 NUVEM-DIGITOS-CICLOS-V1: ciclos de gale (o ciclo novo continua o gale) + pausa entre ciclos + se perder tudo: volta à entrada ou para ·  # V1.10 NUVEM-PLANO-V1: conta real so com plano ·  # V1.9 NUVEM-GALES-V1: até 20 gales (continua nos próximos sinais), esperar N LOSS da sala, placar da sala ·  # V1.8: hora do tick = a do tick de saída (não a do último preço consultado) · V1.7 V1.7: entrada da nuvem vai pro Robô x Sala pela rota /api/sala-digitos/robo · V1.6 V1.6: diagnóstico vale para todos os processos (fica no Redis) · V1.5 V1.5: grava no Robô x Sala pelo mesmo armazenamento que a sala usa · V1.4 V1.4: dígito = o tick que a sala julgou (o seguinte ao sinal) + entradas da nuvem no Robô x Sala do admin · V1.3 V1.3: dígito de saída certo (texto da Deriv, casas do mercado ou o tick que a sala viu) · V1.2 V1.2: estado traz a situação da sala (ligada/viva) · V1.1  # V1.1: sinal do motor marcado no próprio tick (gunicorn preload) + cada contrato conta 1 vez só
+VERSAO = 'NUVEM-DIGITOS-V1.12'  # V1.12 NUVEM-DIGITOS-DEGRAU-V1: trava em degraus (a cada +$D de lucro guarda 50%; não entra se a entrada puder descer abaixo do piso) ·  # V1.11 NUVEM-DIGITOS-CICLOS-V1: ciclos de gale (o ciclo novo continua o gale) + pausa entre ciclos + se perder tudo: volta à entrada ou para ·  # V1.10 NUVEM-PLANO-V1: conta real so com plano ·  # V1.9 NUVEM-GALES-V1: até 20 gales (continua nos próximos sinais), esperar N LOSS da sala, placar da sala ·  # V1.8: hora do tick = a do tick de saída (não a do último preço consultado) · V1.7 V1.7: entrada da nuvem vai pro Robô x Sala pela rota /api/sala-digitos/robo · V1.6 V1.6: diagnóstico vale para todos os processos (fica no Redis) · V1.5 V1.5: grava no Robô x Sala pelo mesmo armazenamento que a sala usa · V1.4 V1.4: dígito = o tick que a sala julgou (o seguinte ao sinal) + entradas da nuvem no Robô x Sala do admin · V1.3 V1.3: dígito de saída certo (texto da Deriv, casas do mercado ou o tick que a sala viu) · V1.2 V1.2: estado traz a situação da sala (ligada/viva) · V1.1  # V1.1: sinal do motor marcado no próprio tick (gunicorn preload) + cada contrato conta 1 vez só
 API = 'https://api.derivws.com/trading/v1/options'
 APP_ID = os.environ.get('DERIV_OAUTH_APP_ID', '34lv1PuWzjElEuwWcDLyr')
 BRT = timezone(timedelta(hours=-3))
@@ -87,6 +87,19 @@ def _num_rec(n, gmax, gr):   # em qual recuperação está a entrada n (0 = cicl
 
 def _fim_ciclo(n, gmax, gr):   # a entrada n é a última do ciclo dela?
     return n == gmax or (n > gmax and (n - gmax) % (gr + 1) == 0)
+
+
+def piso_deg(u):   # V1.12: trava em degraus — piso = 50% do último degrau atingido pelo maior lucro da sessão
+    D = float(u.get('D') or 0)
+    pico = float((u.get('sessao') or {}).get('pico') or 0)
+    if D <= 0 or pico < D - 1e-9:
+        return 0.0
+    return r2(math.floor(pico / D + 1e-9) * D * 0.5)
+
+
+def _m(v):
+    v = float(v or 0)
+    return '%s$%.2f' % ('+' if v >= 0 else '−', abs(v))
 
 
 def stake_gale(modo, base, fator, nivel, perda, pm):
@@ -400,6 +413,12 @@ class Pessoa(object):
                 s['pl'] = r2(s['pl'] + pl)
                 s['n'] += 1
                 s['w' if pl > 0 else 'l'] += 1
+                if float(u2.get('D') or 0) > 0:   # V1.12: trava em degraus
+                    s['pico'] = max(float(s.get('pico') or 0), s['pl'])
+                    _pz = piso_deg(u2)
+                    if _pz > float(s.get('piso') or 0) + 1e-9:
+                        s['piso'] = _pz
+                        self.nv.op_log(self.conta, {'t': int(time.time()), 'aviso': '🪜 Degrau: o lucro chegou a %s · o robô guarda %s (não faz entrada que possa descer abaixo disso)' % (_m(s['pico']), _m(_pz))})
                 tv, tp0 = int(u2.get('trava') or 0), float(u2.get('tp') or 0)   # NUVEM-DIGITOS-GR-TRAVA-V1: trava de lucro
                 if tv and tp0 > 0 and not u2.get('travaOn') and s['pl'] >= max(tp0 * tv / 100.0, float(u2.get('base') or 0.35)) - 1e-9:
                     u2['travaOn'] = True
@@ -745,6 +764,10 @@ class Nuvem(object):
         if sl > 0 and (-P + stake) > sl + 1e-9:
             self.para(conta, 'PARADO: a próxima entrada ($%.2f) passaria do seu limite de perda ($%.2f)' % (stake, sl))
             return
+        _pz = piso_deg(u)
+        if _pz > 0 and P - stake < _pz - 1e-9:   # V1.12: a entrada poderia levar a sessão para baixo do piso
+            self.para(conta, '🪜 TRAVA EM DEGRAUS: guardou %s · a próxima entrada ($%.2f) poderia descer abaixo de %s' % (_m(P), stake, _m(_pz)))
+            return
         mx = int(u.get('max_ent') or 0)                        # NUVEM-MAX-ENT-V1
         if g == 0 and not cont and mx > 0 and int(s.get('ciclos', 0)) >= mx:
             self.para(conta, 'FEZ OS %d SINAIS QUE VOCÊ PEDIU · desligou sozinho (%s$%.2f)' % (mx, '+' if P >= 0 else '−', abs(P)))
@@ -1000,6 +1023,7 @@ def register_nuvem_digitos(app):
         u['C'] = int(num(cf.get('C'), 1, 1, 10))                # NUVEM-DIGITOS-CICLOS-V1
         u['Gr'] = int(num(cf.get('Gr'), -1, -1, 3))             # NUVEM-DIGITOS-GR-TRAVA-V1: gales nas recuperações (-1 = iguais)
         u['trava'] = int(num(cf.get('trava'), 0, 0, 90))
+        u['D'] = num(cf.get('D'), 0, 0, 1000)   # V1.12: trava em degraus
         u['travaOn'] = False
         u['cp'] = str(cf.get('cp') or 'n0') if str(cf.get('cp') or 'n0') in ('n0', 's1', 's2', 's3', 's4', 's5', 'l1', 'l2', 'l3', 'm1', 'm3', 'm5', 'm10') else 'n0'
         u['cFim'] = 'parar' if cf.get('cFim') == 'parar' else 'reset'
