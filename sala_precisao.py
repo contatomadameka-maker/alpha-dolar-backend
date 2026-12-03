@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V15'  # V15: grupo em espanhol (espelho traduzido) + banner em cada postagem + OVER 2 / UNDER 7 no titulo ·  # V14: mapa dos LOSS no admin (horários, dias, LOSS seguidos) + simulação do robô com a configuração escolhida · V13: a página da sala não lê mais o dia inteiro a cada consulta (o resumo já traz o saldo com ciclo e os últimos sinais) — era o que enchia a memória · V12: saldo com ciclo do Par/Ímpar guarda os dias passados prontos (menos memória) · V11: saldo em unidades também COM +1 ciclo de recuperação (como o robô faz) · admin Par/Ímpar também · V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V16'  # V16: boas-vindas fixada no topo (PT e ES) + lembrete 'chegou agora?' 4x ao dia (PREC-FIXADA-V1) · V15: grupo em espanhol (espelho traduzido) + banner em cada postagem + OVER 2 / UNDER 7 no titulo ·  # V14: mapa dos LOSS no admin (horários, dias, LOSS seguidos) + simulação do robô com a configuração escolhida · V13: a página da sala não lê mais o dia inteiro a cada consulta (o resumo já traz o saldo com ciclo e os últimos sinais) — era o que enchia a memória · V12: saldo com ciclo do Par/Ímpar guarda os dias passados prontos (menos memória) · V11: saldo em unidades também COM +1 ciclo de recuperação (como o robô faz) · admin Par/Ímpar também · V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -266,6 +266,60 @@ ES_TR = [('SOBE / DESCE', 'SUBE / BAJA'), ('SOBE ▲', 'SUBE ▲'), ('DESCE ▼'
           'Los índices sintéticos son aleatorios: un resultado pasado no garantiza el próximo. Usa stop.'), ('🧪 <b>Teste</b>', '🧪 <b>Prueba</b>'),
          ('Se esta mensagem apareceu neste tópico, o robô consegue postar aqui.', 'Si este mensaje apareció en este tema, el robot puede publicar aquí.')]
 
+# ---------- PREC-FIXADA-V1: boas-vindas fixada no topo + lembrete "chegou agora?" (PT e ES) ----------
+CHEGOU_H = ('09:00', '13:00', '17:00', '20:00')   # horario de Brasilia; o lembrete anterior e apagado
+LINK_DERIV_PR = os.environ.get('SALA_LINK_DERIV', '').strip() or 'https://t.deriv.link?t=2QKC88VGYBTZ'
+LINK_LOGIN_PR = os.environ.get('SALA_LINK_CADASTRO', '').strip() or 'https://alphadolar.online/login'
+BV_TXT = {'pt': ('👋 <b>BEM-VINDO À ALPHA SINAIS PRECISÃO</b>\n\n'
+                 'Sinais ao vivo nos índices Volatility da Deriv, cada sala no seu tópico:\n'
+                 '⇅ Over 2 / Under 7 · ⇅ Over 3 / Under 6 · ⚖️ Over 4 / Under 5 · ↗ Sobe / Desce · ≠ Differs\n'
+                 '📢 Avisos: placar do dia e recados\n\n'
+                 '<b>Como ler o sinal:</b>\n'
+                 '🎯 <b>SINAL CONFIRMADO</b> = entre no lado indicado (contrato de 1 tick)\n'
+                 '🔁 <b>G1, G2</b> = se perder, faça o gale que aparece na mesma mensagem\n'
+                 '✅ <b>WIN</b> / ❌ <b>LOSS</b> = o resultado fica na própria postagem\n\n'
+                 '<b>Como começar:</b>\n'
+                 '1️⃣ Crie sua conta grátis na <b>Deriv</b> (a corretora)\n'
+                 '2️⃣ Entre na <b>Alpha Dolar</b> com a sua conta Deriv\n'
+                 '3️⃣ Abra a <b>Sala Precisão</b> e ligue o robô na conta <b>Demo</b>: ele entra no mesmo tick, faz o gale sozinho e roda na nuvem\n\n'
+                 '<i>Índices sintéticos são aleatórios: sinal é estatística, não garantia. Comece na Demo e use sempre limite de perda.</i>'),
+          'es': ('👋 <b>BIENVENIDO A ALPHA SEÑALES PRECISIÓN</b>\n\n'
+                 'Señales en vivo en los índices Volatility de Deriv, cada sala en su tema:\n'
+                 '⇅ Over 2 / Under 7 · ⇅ Over 3 / Under 6 · ⚖️ Over 4 / Under 5 · ↗ Sube / Baja · ≠ Differs\n'
+                 '📢 Avisos: marcador del día y novedades\n\n'
+                 '<b>Cómo leer la señal:</b>\n'
+                 '🎯 <b>SEÑAL CONFIRMADA</b> = entra en el lado indicado (contrato de 1 tick)\n'
+                 '🔁 <b>G1, G2</b> = si pierdes, haz la martingala que aparece en el mismo mensaje\n'
+                 '✅ <b>WIN</b> / ❌ <b>LOSS</b> = el resultado queda en la misma publicación\n\n'
+                 '<b>Cómo empezar:</b>\n'
+                 '1️⃣ Crea tu cuenta gratis en <b>Deriv</b> (el bróker)\n'
+                 '2️⃣ Entra en <b>Alpha Dolar</b> con tu cuenta Deriv\n'
+                 '3️⃣ Abre la <b>Sala Precisión</b> y enciende el robot en la cuenta <b>Demo</b>: entra en el mismo tick, hace la martingala solo y funciona en la nube\n\n'
+                 '<i>Los índices sintéticos son aleatorios: una señal es estadística, no garantía. Empieza en Demo y usa siempre límite de pérdida.</i>')}
+CHG_TXT = {'pt': ('🆕 <b>CHEGOU AGORA NO GRUPO?</b>\n\n'
+                  'Cada sala tem o seu tópico. Quando sair um sinal:\n'
+                  '🎯 <b>SINAL CONFIRMADO</b> = entre no lado indicado, contrato de 1 tick\n'
+                  '🔁 <b>G1, G2</b> = se perder, faça o gale indicado na mesma mensagem\n'
+                  '✅ <b>WIN</b> / ❌ <b>LOSS</b> = o resultado aparece na própria postagem\n\n'
+                  '🤖 Prefere no automático? O robô da Sala Precisão entra no mesmo tick e roda na nuvem: pode fechar o celular.\n'
+                  '👉 Leia a mensagem fixada no topo e comece pela conta <b>Demo</b>.\n'
+                  '<i>Não é garantia de resultado. Use sempre limite de perda.</i>'),
+           'es': ('🆕 <b>¿ACABAS DE LLEGAR AL GRUPO?</b>\n\n'
+                  'Cada sala tiene su tema. Cuando salga una señal:\n'
+                  '🎯 <b>SEÑAL CONFIRMADA</b> = entra en el lado indicado, contrato de 1 tick\n'
+                  '🔁 <b>G1, G2</b> = si pierdes, haz la martingala indicada en el mismo mensaje\n'
+                  '✅ <b>WIN</b> / ❌ <b>LOSS</b> = el resultado aparece en la misma publicación\n\n'
+                  '🤖 ¿Prefieres en automático? El robot de la Sala Precisión entra en el mismo tick y funciona en la nube: puedes cerrar el celular.\n'
+                  '👉 Lee el mensaje fijado arriba y empieza en la cuenta <b>Demo</b>.\n'
+                  '<i>No es garantía de resultado. Usa siempre límite de pérdida.</i>')}
+
+
+def _bt_guia(c, es):
+    lg = LINK_LOGIN_PR + (('&' if '?' in LINK_LOGIN_PR else '?') + 'lang=es' if es else '')
+    return {'inline_keyboard': [[{'text': '1️⃣ Crear cuenta gratis en Deriv' if es else '1️⃣ Criar conta grátis na Deriv', 'url': LINK_DERIV_PR}],
+                                [{'text': '2️⃣ Entrar en Alpha Dolar' if es else '2️⃣ Entrar na Alpha Dolar', 'url': lg}],
+                                [{'text': '3️⃣ Abrir la Sala Precisión (robot)' if es else '3️⃣ Abrir a Sala Precisão (robô)', 'url': c['pagina']}]]}
+
 
 def es_txt(t):
     for o, n in ES_TR:
@@ -350,6 +404,10 @@ class Tele(object):
 
     def _um(self, job, c, lang):   # SALA-PRECISAO-IMG-V1: foto + legenda (ou texto) em um grupo
         es = lang == 'es'
+        if job.get('so') and job['so'] != lang:   # PREC-FIXADA-V1
+            return
+        if job['op'] == 'fixo':
+            return self._fixo(job, c, lang)
         ids = self.ids_es if es else self.ids
         tipo, chave = job.get('tipo'), job.get('chave')
         txt = es_txt(job.get('txt') or '') if es else job.get('txt')
@@ -457,6 +515,69 @@ class Tele(object):
     def aviso(self, txt, botao=False):
         self._vai({'op': 'manda', 'tipo': 'av', 'chave': None, 'txt': txt, 'botao': botao})
 
+    def _fixo(self, job, c, lang):   # PREC-FIXADA-V1: posta, apaga a anterior do mesmo tipo e (boas-vindas) fixa no topo
+        es, bv = lang == 'es', job.get('qual') == 'bv'
+        txt = (BV_TXT if bv else CHG_TXT)['es' if es else 'pt']
+        kk = P + ('bv:' if bv else 'chgmid:') + lang
+        foto = bv and self.fotos()
+        ok, erro, j = False, '', {}
+        for th in ([None, c['top'].get('av')] if bv else [c['top'].get('av')]):   # boas-vindas: no Geral (topo do grupo); se nao der, no Avisos
+            x = {'chat_id': c['chat'], 'parse_mode': 'HTML', 'reply_markup': _bt_guia(c, es)}
+            if th:
+                x['message_thread_id'] = th
+            if foto:
+                y = dict(x, photo=_foto_pr(lang, 'bv'), caption=txt)
+                ok, erro, j = _tg_call('sendPhoto', y)
+                if ok:
+                    try:
+                        _FID_PR[lang + '/bv'] = (j.get('result') or {})['photo'][-1]['file_id']
+                    except Exception:
+                        pass
+                else:
+                    _FID_PR.pop(lang + '/bv', None)
+            if not ok:
+                ok, erro, j = _tg_call('sendMessage', dict(x, text=txt, disable_web_page_preview=True))
+            if ok:
+                break
+        if not ok:
+            e = 'mensagem fixa: %s' % erro
+            if es:
+                self.erro_es = e
+            else:
+                self.erro = e
+            return
+        mid = (j.get('result') or {}).get('message_id')
+        velho = self.kv.get(kk)
+        self.kv.set(kk, str(mid))
+        if velho and str(velho) != str(mid):
+            try:
+                if bv:
+                    _tg_call('unpinChatMessage', {'chat_id': c['chat'], 'message_id': int(velho)})
+                _tg_call('deleteMessage', {'chat_id': c['chat'], 'message_id': int(velho)})
+            except Exception:
+                pass
+        if bv:
+            okp, errp, _j = _tg_call('pinChatMessage', {'chat_id': c['chat'], 'message_id': mid, 'disable_notification': True})
+            if not okp:
+                e = 'fixar a mensagem: %s (o robô precisa ser admin com "Fixar mensagens")' % errp
+                if es:
+                    self.erro_es = e
+                else:
+                    self.erro = e
+
+    def guia(self, sala):   # PREC-FIXADA-V1: boas-vindas uma vez em cada grupo + "chegou agora?" nos horarios
+        if not any(self.ligado(t) and sala.ligada(t) for t in TIPOS):
+            return
+        for lang, c in (('pt', self.cfg()), ('es', self.cfg_es())):
+            if c and not self.kv.get(P + 'bv:' + lang) and self.kv.setnx(P + 'bvtenta:' + lang, '1', 1800):
+                self._vai({'op': 'fixo', 'qual': 'bv', 'so': lang})
+        agora = datetime.now(BRT)
+        for hm in CHEGOU_H:
+            hh, mm = int(hm[:2]), int(hm[3:])
+            alvo = agora.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if 0 <= (agora - alvo).total_seconds() < 600 and self.kv.setnx(P + 'chg:' + alvo.strftime('%Y-%m-%d-%H%M'), '1', 86400):
+                self._vai({'op': 'fixo', 'qual': 'chg'})
+
     def placar(self, sala):
         agora = datetime.now(BRT)
         hm = agora.strftime('%H:%M')
@@ -541,6 +662,7 @@ class Sala(object):
                         self.kv.set(P + 'hb', str(int(time.time())), ex=60)
                         try:
                             self.tg.placar(self)
+                            self.tg.guia(self)   # PREC-FIXADA-V1
                         except Exception as e:
                             log('placar', e)
                     if time.time() - sem > 45:
@@ -968,6 +1090,8 @@ def register_sala_precisao(app):
                 return jsonify({'ok': ok, 'erro': erro})
             elif ac in ('es_liga', 'es_desliga'):
                 kv.set(P + 'tg_es_off', '0' if ac == 'es_liga' else '1')
+            elif ac in ('bv', 'chegou'):   # PREC-FIXADA-V1: reposta e fixa a boas-vindas / manda o lembrete agora (PT e ES)
+                sala.tg._vai({'op': 'fixo', 'qual': 'bv' if ac == 'bv' else 'chg'})
             elif ac in ('img_liga', 'img_desliga'):
                 kv.set(P + 'tg_img_off', '0' if ac == 'img_liga' else '1')
         c = sala.tg.cfg()

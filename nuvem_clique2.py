@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-CLIQUE2-V1.10'  # V1.10: a entrada VIRTUAL espera o mesmo gatilho (ticks contra) da real, igual à estratégia do catalogador · V1.9: ENTRAR APÓS O HIT (virtual com os gales, conta WIN ou LOSS seguidos, igual ao Double; terminou a entrada real, volta ao virtual) · V1.8: TICK A TICK — o resultado dos dígitos é lido no próprio tick (sem esperar a Deriv confirmar) e o gale entra sempre no tick seguinte; a Deriv confere o valor depois (NUVEM-CLIQUE2-TICK-V1) · V1.7: confere o resultado mais rapido e o gale entra no tick seguinte possivel (NUVEM-CLIQUE2-RAPIDO-V1) · V1.6: opera a estrategia escolhida no catalogador (ficha + mercado + gatilho) · NUVEM-CLIQUE2-FIXA-V1 · V1.5: destrava o ligar quando ficou uma entrada antiga sem resultado ·  # V1.4: zerar com gale em andamento fica pendente e zera no fim da recuperação ·  # V1.3: cada pessoa escolhe os tipos de ficha ·  # V1.2: fichas Sobe/Desce de 1 tick + famílias ligadas pelo admin ·  # V1.1: zerar a sessão ·
+VERSAO = 'NUVEM-CLIQUE2-V1.11'  # V1.11: gatilho A FAVOR (N ticks a favor seguidos) alem do contra (CLIQUE2-FAVOR-V1) · V1.10: a entrada VIRTUAL espera o mesmo gatilho (ticks contra) da real, igual à estratégia do catalogador · V1.9: ENTRAR APÓS O HIT (virtual com os gales, conta WIN ou LOSS seguidos, igual ao Double; terminou a entrada real, volta ao virtual) · V1.8: TICK A TICK — o resultado dos dígitos é lido no próprio tick (sem esperar a Deriv confirmar) e o gale entra sempre no tick seguinte; a Deriv confere o valor depois (NUVEM-CLIQUE2-TICK-V1) · V1.7: confere o resultado mais rapido e o gale entra no tick seguinte possivel (NUVEM-CLIQUE2-RAPIDO-V1) · V1.6: opera a estrategia escolhida no catalogador (ficha + mercado + gatilho) · NUVEM-CLIQUE2-FIXA-V1 · V1.5: destrava o ligar quando ficou uma entrada antiga sem resultado ·  # V1.4: zerar com gale em andamento fica pendente e zera no fim da recuperação ·  # V1.3: cada pessoa escolhe os tipos de ficha ·  # V1.2: fichas Sobe/Desce de 1 tick + famílias ligadas pelo admin ·  # V1.1: zerar a sessão ·
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
         '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
@@ -415,7 +415,7 @@ class NuvemClique2(object):
                 ep, d, up = x[0], x[1], (x[2] if len(x) > 2 else None)
                 e['ep'] = ep
                 w = ok(e['ct'], e['bar'], d, up)
-                e['n'] = 0 if w else e['n'] + 1
+                e['n'] = ((e['n'] + 1) if w else 0) if u.get('km') == 'favor' else (0 if w else e['n'] + 1)   # CLIQUE2-FAVOR-V1
                 e['v'] = (e.get('v') or [])[-7:] + [[('▲' if up == 1 else '▼' if up == 0 else '=') if e['ct'] in ('CALL', 'PUT') else d, 1 if w else 0]]
             u['fase'] = ('👻 virtual · gatilho %d/%d em %s · %s' if e.get('vt') else '👻 HIT %d/%d em %s · %s') % (e['n'], e['k'], e['c'], NOME[e['mk']])
             if e['n'] >= e['k']:
@@ -424,9 +424,9 @@ class NuvemClique2(object):
                 if e.get('vt'):   # V1.10: gatilho completo no virtual -> entrada virtual (sem dinheiro) a partir do próximo tick
                     u['vh'] = {'mk': j['mk'], 'c': j['c'], 'ct': j['ct'], 'bar': j['bar'], 'niv': 0, 'gm': self.gef(u), 'ep': e['ep']}
                     u['fase'] = '👻 virtual · entrou em %s · %s (%d de %d)' % (j['c'], j['m'], int(u.get('vh_n') or 0), int(u.get('H') or 0))
-                    self.op_log(conta, {'t': int(time.time()), 'aviso': '👻 Gatilho no virtual: %d tick(s) contra em %s · %s → entrada virtual' % (e['k'], j['c'], j['m'])})
+                    self.op_log(conta, {'t': int(time.time()), 'aviso': '👻 Gatilho no virtual: %d tick(s) %s em %s · %s → entrada virtual' % (e['k'], 'a favor' if u.get('km') == 'favor' else 'contra', j['c'], j['m'])})
                     return True
-                self.op_log(conta, {'t': int(time.time()), 'aviso': '✔ HIT completo: %d LOSS virtual(is) seguido(s) em %s · %s → entrando' % (e['k'], j['c'], j['m'])})
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '✔ HIT completo: %d %s virtual(is) seguido(s) em %s · %s → entrando' % (e['k'], 'WIN' if u.get('km') == 'favor' else 'LOSS', j['c'], j['m'])})
                 return self.compra(conta, c, u, j) or True
             if not g['passo'] and not u.get('fx') and time.time() - e['t0'] > 90:   # entrada normal: 90 s sem HIT → analisa de novo
                 u['esp'] = None
@@ -757,7 +757,7 @@ def register_nuvem_clique2(app):
         if L < E:
             return jsonify({'ok': False, 'erro': 'o stop loss precisa ser pelo menos o valor da entrada'}), 400
         u = {'conta': conta, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'parado': '', 't_lig': int(time.time()),
-             'E': E, 'W': W, 'L': L, 'tv': int(num(cf.get('tv'), 0, 0, 90)), 'k': int(num(cf.get('k'), 0, 0, 6)), 'kg': cf.get('kg') is not False,
+             'E': E, 'W': W, 'L': L, 'tv': int(num(cf.get('tv'), 0, 0, 90)), 'k': int(num(cf.get('k'), 0, 0, 6)), 'kg': cf.get('kg') is not False, 'km': 'favor' if cf.get('km') == 'favor' else 'contra',   # CLIQUE2-FAVOR-V1
              'G': int(num(cf.get('G'), 2, 0, 4)), 'gm': cf.get('gm') if cf.get('gm') in ('off', 'mesmo', 'nova') else 'nova',
              'met': 'seq' if cf.get('met') == 'seq' else 'trad', 'f': num(cf.get('f'), 0, 0, 5),
              'C': int(num(cf.get('C'), 1, 1, 10)), 'Cp': int(num(cf.get('Cp'), 0, 0, 900)), 'Cf': 'parar' if cf.get('Cf') == 'parar' else 'reset',
@@ -776,6 +776,8 @@ def register_nuvem_clique2(app):
             else:
                 p, cn = .5, 'PAR' if ct == 'DIGITEVEN' else 'ÍMPAR'
             u['fx'] = {'mk': x['mk'], 'm': NOME[x['mk']], 'ct': ct, 'bar': bar, 'p': p, 'c': cn, 'k': int(num(x.get('k'), 0, 0, 6))}
+            u['fx']['km'] = 'favor' if x.get('km') == 'favor' else 'contra'   # CLIQUE2-FAVOR-V1
+            u['km'] = u['fx']['km']
             u['k'], u['kg'] = u['fx']['k'], False   # igual ao catalogador: espera os ticks contra so na entrada; o gale vai no tick seguinte
             if u['gm'] == 'nova':
                 u['gm'] = 'mesmo'
@@ -792,7 +794,7 @@ def register_nuvem_clique2(app):
             info['tipo'].upper(), E, ('sem gale' if u['gm'] == 'off' or not u['G'] else '%d gale(s)%s' % (u['G'], (' · %d ciclos' % u['C']) if u['C'] > 1 else '')), W, L)})
         if u.get('fx'):
             fx = u['fx']
-            nv.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 Estratégia do catalogador: %s · %s · %s' % (fx['c'], fx['m'], 'entra sempre' if not fx['k'] else 'depois de %d tick(s) contra seguidos' % fx['k'])})
+            nv.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 Estratégia do catalogador: %s · %s · %s' % (fx['c'], fx['m'], 'entra sempre' if not fx['k'] else 'depois de %d tick(s) %s seguidos' % (fx['k'], 'a favor' if fx.get('km') == 'favor' else 'contra'))})
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-clique2/desligar', methods=['POST'])
