@@ -574,6 +574,18 @@ class Nuvem(object):
             feitos = [x for x in self.ciclos_sala(1)[:60] if x.get('res') in ('win', 'loss') and float(x.get('conf') or x.get('t') or 0) > te + 2]
             ciclo['pulou'] = len(feitos)
             return len(feitos) >= need, 'pulando sinais inteiros da sala (%d de %d)' % (min(len(feitos), need), need)
+        mlp = __import__('re').match(r'^l([1-5])p([1-6])$', cp)   # RECUPERA-LOSS-PULO-V1: N LOSS da sala e depois pular X sinais inteiros
+        if mlp:
+            need, pk, te = int(mlp.group(1)), int(mlp.group(2)), float(ciclo.get('te') or ciclo.get('t') or 0)
+            tt = lambda x: float(x.get('conf') or x.get('t') or 0)
+            L = sorted([x for x in self.ciclos_sala(2)[:400] if x.get('res') in ('win', 'loss') and tt(x) > te + 2], key=tt)
+            perdas = [x for x in L if x.get('res') == 'loss']
+            if len(perdas) < need:
+                return False, 'esperando a sala dar %d LOSS (%d de %d) e depois pular %d sinal(is)' % (need, len(perdas), need, pk)
+            tn = tt(perdas[need - 1])
+            feitos = [x for x in L if tt(x) > tn + 2]
+            ciclo['pulou'] = len(feitos)
+            return len(feitos) >= pk, 'a sala já deu %d LOSS: pulando sinais (%d de %d)' % (need, min(len(feitos), pk), pk)
         if cp in ('l1', 'l2', 'l3', 'l4', 'l5'):   # NUVEM-DIGITOS-LOSS5-V1: ate 5 LOSS da sala   # NUVEM-DIGITOS-LOSSN-V1: esperar a sala dar N LOSS (sinais inteiros que começaram depois da entrada perdida)
             need, te = int(cp[1:]), float(ciclo.get('te') or ciclo.get('t') or 0)
             n = len([x for x in self.ciclos_sala(2)[:400] if x.get('res') == 'loss' and float(x.get('conf') or x.get('t') or 0) > te + 2])
@@ -1026,6 +1038,8 @@ def register_nuvem_digitos(app):
         u['D'] = num(cf.get('D'), 0, 0, 1000)   # V1.12: trava em degraus
         u['travaOn'] = False
         u['cp'] = str(cf.get('cp') or 'n0') if str(cf.get('cp') or 'n0') in ('n0', 's1', 's2', 's3', 's4', 's5', 's6', 'l1', 'l2', 'l3', 'l4', 'l5', 'm1', 'm3', 'm5', 'm10') else 'n0'
+        if __import__('re').match(r'^l[1-5]p[1-6]$', str(cf.get('cp') or '')):   # RECUPERA-LOSS-PULO-V1
+            u['cp'] = str(cf.get('cp'))
         u['cFim'] = 'parar' if cf.get('cFim') == 'parar' else 'reset'
         u['fase_ciclo'] = ''
         u['base_pct'] = num(cf.get('base_pct'), 0, 0, 20)      # NUVEM-PORCENTO-V1

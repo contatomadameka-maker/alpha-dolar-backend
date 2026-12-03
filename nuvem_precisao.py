@@ -701,7 +701,7 @@ class Nuvem(object):
                 return
             cp = str(u.get('cp') or '')
             if cc.get('perdeu') and cp[:1] in ('l', 'm'):   # V2.8: recuperar só depois de N LOSS da sala ou de X minutos
-                need = int(cp[1:] or 0)
+                need = int(__import__('re').match(r'^[lm](\d+)', cp).group(1))   # RECUPERA-LOSS-PULO-V1: 'l2p3' = 2 LOSS
                 if cp[0] == 'l':
                     falta, txt = int(cc.get('vl') or 0) < need, '⏳ Recuperação esperando a sala dar %d LOSS (%d de %d)' % (need, min(int(cc.get('vl') or 0), need), need)
                 else:
@@ -715,11 +715,12 @@ class Nuvem(object):
                         self.op_log(conta, {'t': int(time.time()), 'aviso': txt + ' · pulou %s de %s' % (ev['lado'], SP.NOME.get(ev['sym'], ev['sym']))})
                     return
             if cc.get('perdeu'):
-                if not cp and int(cc.get('pul') or 0) < int(u.get('pulo') or 0):
+                pl_ = int(u.get('pulo') or 0) if not cp else (int(cp.split('p')[1]) if (cp[:1] == 'l' and 'p' in cp) else 0)   # RECUPERA-LOSS-PULO-V1
+                if pl_ and int(cc.get('pul') or 0) < pl_:
                     cc['pul'] = int(cc.get('pul') or 0) + 1
                     u['ciclo'] = cc
                     self.salva(conta, u)
-                    self.op_log(conta, {'t': int(time.time()), 'aviso': '⏭ Pulou o sinal %s de %s (pulo %d de %d antes de recuperar)' % (ev['lado'], SP.NOME.get(ev['sym'], ev['sym']), cc['pul'], int(u['pulo']))})
+                    self.op_log(conta, {'t': int(time.time()), 'aviso': '⏭ Pulou o sinal %s de %s (pulo %d de %d antes de recuperar%s)' % (ev['lado'], SP.NOME.get(ev['sym'], ev['sym']), cc['pul'], pl_, ', depois do LOSS da sala' if cp else '')})
                     return
                 n, perda = int(cc.get('n') or 0) + 1, float(cc.get('perda') or 0)
                 if n > NT - 1:
@@ -987,6 +988,8 @@ def register_nuvem_precisao(app, sala):
         u['espera'] = int(num(cf.get('esp'), 0, 0, 6))   # V2.8
         u['D'] = num(cf.get('D'), 0, 0, 1000)   # V2.15: trava em degraus
         u['cp'] = str(cf.get('cp') or '') if str(cf.get('cp') or '') in ('l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'm1', 'm3', 'm5', 'm10', 'm15') else ''
+        if __import__('re').match(r'^l[1-6]p[1-6]$', str(cf.get('cp') or '')):   # RECUPERA-LOSS-PULO-V1: N LOSS da sala + pular X sinais
+            u['cp'] = str(cf.get('cp'))
         u['base_pct'] = num(cf.get('P'), 0, 0, 20) if cf.get('Em') == 'pct' else 0
         if u['base_pct'] > 0:
             try:
