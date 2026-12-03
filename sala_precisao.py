@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 
-VERSAO = 'SALA-PRECISAO-V14'  # V14: mapa dos LOSS no admin (horários, dias, LOSS seguidos) + simulação do robô com a configuração escolhida · V13: a página da sala não lê mais o dia inteiro a cada consulta (o resumo já traz o saldo com ciclo e os últimos sinais) — era o que enchia a memória · V12: saldo com ciclo do Par/Ímpar guarda os dias passados prontos (menos memória) · V11: saldo em unidades também COM +1 ciclo de recuperação (como o robô faz) · admin Par/Ímpar também · V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
+VERSAO = 'SALA-PRECISAO-V15'  # V15: grupo em espanhol (espelho traduzido) + banner em cada postagem + OVER 2 / UNDER 7 no titulo ·  # V14: mapa dos LOSS no admin (horários, dias, LOSS seguidos) + simulação do robô com a configuração escolhida · V13: a página da sala não lê mais o dia inteiro a cada consulta (o resumo já traz o saldo com ciclo e os últimos sinais) — era o que enchia a memória · V12: saldo com ciclo do Par/Ímpar guarda os dias passados prontos (menos memória) · V11: saldo em unidades também COM +1 ciclo de recuperação (como o robô faz) · admin Par/Ímpar também · V10: /api/sala-precisao/dia — todos os sinais do dia (também os da sala de Par/Ímpar, tipo=pi) · V9: filas novas Over 3 / Under 6 (o3) e Over 4 / Under 5 (o4), cada uma no seu tópico · V8: a pausa entre sinais continua depois que o servidor reinicia (deploy) · V7: Sobe/Desce julga o mesmo movimento do contrato da Deriv (entra no tick seguinte e compara com o próximo) · V6: avisa o robô na nuvem (HOOKS) a cada entrada/gale/resultado · V5: Telegram — cada fila no seu tópico do grupo (sinal, gales e resultado na mesma mensagem) + placar no tópico Avisos · V4: grava o preço de cada tick (para conferir na Deriv) + /agora com os últimos sinais e os ticks ao vivo · V3: fila Sobe / Desce (preço de 1 tick) · V2: fila Differs (diferente do dígito que repetiu) · V1: fila Over 2 / Under 7
 P = 'sala_pr:'
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100'}
@@ -250,8 +250,34 @@ class Fila(object):
 # ---------- SALA-PRECISAO-V5: Telegram (grupo com tópicos; usa o mesmo bot da sala de Par/Ímpar) ----------
 TG0 = {'chat': -1005963044454, 'top': {'ou': 2, 'df': 3, 'sd': 4, 'av': 5, 'o3': 357, 'o4': 360}, 'link': 'https://t.me/+p6UQTtUJ5wg0YmIx',
        'pagina': 'https://alphadolar.online/sala-precisao.html'}
-CAB = {'ou': '⇅ OVER / UNDER', 'df': '≠ DIFFERS', 'sd': '↗ SOBE / DESCE', 'o3': '⇅ OVER 3 / UNDER 6', 'o4': '⚖️ OVER 4 / UNDER 5'}
+CAB = {'ou': '⇅ OVER 2 / UNDER 7', 'df': '≠ DIFFERS', 'sd': '↗ SOBE / DESCE', 'o3': '⇅ OVER 3 / UNDER 6', 'o4': '⚖️ OVER 4 / UNDER 5'}
 PLACAR_H = ('10:30', '14:30', '18:30', '22:30')
+# SALA-PRECISAO-ES-V1: grupo em espanhol (mesmo robo do Telegram), mensagens traduzidas, cada sala no seu tema
+TG_ES = {'chat': -1005866131644, 'top': {'av': 2, 'ou': 4, 'o3': 6, 'o4': 8, 'sd': 10, 'df': 12}, 'link': 'https://t.me/+pENhJ2G_8vhmMDUx',
+         'pagina': 'https://alphadolar.online/sala-precisao.html?lang=es'}
+# SALA-PRECISAO-IMG-V1: banner em cada postagem (sinal / WIN / LOSS), PT e ES; se a foto falhar vai so o texto
+IMG_PR = os.environ.get('SALA_PR_IMG', 'https://alphadolar.online/img/precisao/')
+IMG_PR_VER = '1'
+_FID_PR = {}
+ES_TR = [('SOBE / DESCE', 'SUBE / BAJA'), ('SOBE ▲', 'SUBE ▲'), ('DESCE ▼', 'BAJA ▼'), ('SINAL CONFIRMADO', 'SEÑAL CONFIRMADA'),
+         ('WIN DE PRIMEIRA (SG)', 'WIN A LA PRIMERA (SG)'), ('ALPHA SINAIS PRECISÃO', 'ALPHA SEÑALES PRECISIÓN'), ('Alpha Sinais Precisão', 'Alpha Señales Precisión'),
+         ('🔁 Até ', '🔁 Hasta '), ('sem gale', 'sin martingala'), ('➡️ Faça a entrada agora', '➡️ Entra ahora'), ('📊 Hoje:', '📊 Hoy:'),
+         ('PLACAR DE HOJE', 'MARCADOR DE HOY'), ('Índices sintéticos são sorteados: resultado passado não garante o próximo. Use stop.',
+          'Los índices sintéticos son aleatorios: un resultado pasado no garantiza el próximo. Usa stop.'), ('🧪 <b>Teste</b>', '🧪 <b>Prueba</b>'),
+         ('Se esta mensagem apareceu neste tópico, o robô consegue postar aqui.', 'Si este mensaje apareció en este tema, el robot puede publicar aquí.')]
+
+
+def es_txt(t):
+    for o, n in ES_TR:
+        t = t.replace(o, n)
+    t = re.sub(r'NO (\d+)º GALE \((G\d+)\)', r'EN LA \1ª MARTINGALA (\2)', t)
+    t = re.sub(r'Faça o (G\d+) agora', r'Haz el \1 ahora', t)
+    return t
+
+
+def _foto_pr(lang, nome):
+    k = lang + '/' + nome
+    return _FID_PR.get(k) or (IMG_PR + k + '.jpg?v=' + IMG_PR_VER)
 
 
 def _tg_call(metodo, dados):
@@ -267,6 +293,7 @@ class Tele(object):
 
     def __init__(self, kv):
         self.kv, self.q, self.ids, self.th, self.erro = kv, queue.Queue(maxsize=600), {}, None, ''
+        self.ids_es, self.erro_es = {}, ''   # SALA-PRECISAO-ES-V1
 
     def cfg(self):
         c = dict(TG0)
@@ -299,41 +326,96 @@ class Tele(object):
                 self.erro = str(e)[:200]
                 log('telegram', e)
 
+    def cfg_es(self):   # SALA-PRECISAO-ES-V1
+        if self.kv.get(P + 'tg_es_off') == '1':
+            return None
+        c = dict(TG_ES)
+        x = self.kv.jget(P + 'tg_es') or {}
+        c.update(x)
+        c['top'] = dict(TG_ES['top'], **(x.get('top') or {}))
+        return c
+
+    def fotos(self):
+        return self.kv.get(P + 'tg_img_off') != '1'
+
     def _faz(self, job):
-        c = self.cfg()
-        tipo, chave, txt = job.get('tipo'), job.get('chave'), job.get('txt')
-        d = {'chat_id': c['chat'], 'text': txt, 'parse_mode': 'HTML', 'disable_web_page_preview': True}
+        self._um(job, self.cfg(), 'pt')
+        ce = self.cfg_es()
+        if ce:
+            try:
+                self._um(job, ce, 'es')
+            except Exception as e:
+                self.erro_es = str(e)[:200]
+                log('telegram es', e)
+
+    def _um(self, job, c, lang):   # SALA-PRECISAO-IMG-V1: foto + legenda (ou texto) em um grupo
+        es = lang == 'es'
+        ids = self.ids_es if es else self.ids
+        tipo, chave = job.get('tipo'), job.get('chave')
+        txt = es_txt(job.get('txt') or '') if es else job.get('txt')
+        img = job.get('img') if self.fotos() else None
+        bt = {'inline_keyboard': [[{'text': '📺 Ver en vivo · Alpha Señales Precisión' if es else '📺 Ver ao vivo · Alpha Sinais Precisão', 'url': c['pagina']}]]}
+        def nota(ok, erro):
+            if es:
+                self.erro_es = '' if ok else erro
+            else:
+                self.erro = '' if ok else erro
         if job['op'] == 'manda':
-            d['message_thread_id'] = c['top'].get(tipo)
+            th = c['top'].get(tipo)
+            if img:
+                d = {'chat_id': c['chat'], 'message_thread_id': th, 'photo': _foto_pr(lang, img), 'caption': txt[:1024], 'parse_mode': 'HTML'}
+                if job.get('botao', True):
+                    d['reply_markup'] = bt
+                ok, erro, j = _tg_call('sendPhoto', d)
+                if ok:
+                    r = j.get('result') or {}
+                    try:
+                        _FID_PR[lang + '/' + img] = r['photo'][-1]['file_id']
+                    except Exception:
+                        pass
+                    if chave:
+                        ids[chave] = (r.get('message_id'), 'foto')
+                    nota(True, '')
+                    return
+                _FID_PR.pop(lang + '/' + img, None)
+                log('telegram foto %s' % lang, erro)
+            d = {'chat_id': c['chat'], 'message_thread_id': th, 'text': txt, 'parse_mode': 'HTML', 'disable_web_page_preview': True}
             if job.get('botao', True):
-                d['reply_markup'] = {'inline_keyboard': [[{'text': '📺 Ver ao vivo · Alpha Sinais Precisão', 'url': c['pagina']}]]}
+                d['reply_markup'] = bt
             for tent in range(3):
                 ok, erro, j = _tg_call('sendMessage', d)
                 if ok:
                     if chave:
-                        self.ids[chave] = (j.get('result') or {}).get('message_id')
-                        if len(self.ids) > 200:
-                            for k in list(self.ids)[:100]:
-                                self.ids.pop(k, None)
-                    self.erro = ''
-                    return
-                self.erro = erro
+                        ids[chave] = ((j.get('result') or {}).get('message_id'), 'texto')
+                    nota(True, '')
+                    break
+                nota(False, erro)
                 if 'retry after' in str(erro).lower() or 'too many' in str(erro).lower():
                     time.sleep(3 + tent * 3)
                 else:
-                    return
+                    break
+            if len(ids) > 200:
+                for k in list(ids)[:100]:
+                    ids.pop(k, None)
         elif job['op'] == 'edita':
-            mid = self.ids.get(chave)
-            if not mid:
+            m = ids.get(chave)
+            if not m:
                 return
-            d['message_id'] = mid
-            d['reply_markup'] = {'inline_keyboard': [[{'text': '📺 Ver ao vivo · Alpha Sinais Precisão', 'url': c['pagina']}]]}
-            ok, erro, j = _tg_call('editMessageText', d)
+            mid, tp = m if isinstance(m, tuple) else (m, 'texto')
+            if tp == 'foto':
+                ok, erro = False, ''
+                if img:
+                    ok, erro, j = _tg_call('editMessageMedia', {'chat_id': c['chat'], 'message_id': mid, 'reply_markup': bt,
+                                                                'media': {'type': 'photo', 'media': _foto_pr(lang, img), 'caption': txt[:1024], 'parse_mode': 'HTML'}})
+                if not ok:
+                    ok, erro, j = _tg_call('editMessageCaption', {'chat_id': c['chat'], 'message_id': mid, 'caption': txt[:1024], 'parse_mode': 'HTML', 'reply_markup': bt})
+            else:
+                ok, erro, j = _tg_call('editMessageText', {'chat_id': c['chat'], 'message_id': mid, 'text': txt, 'parse_mode': 'HTML',
+                                                           'disable_web_page_preview': True, 'reply_markup': bt})
             if not ok and 'not modified' not in str(erro):
-                self.erro = erro
+                nota(False, erro)
                 if 'retry after' in str(erro).lower():
                     time.sleep(3)
-                    _tg_call('editMessageText', d)
 
     @staticmethod
     def texto(tipo, st, c, fim=None):
@@ -369,7 +451,8 @@ class Tele(object):
         if fim is not None and placar:
             n = placar['win'] + placar['loss']
             txt += '\n\n📊 Hoje: %d WIN · %d LOSS%s' % (placar['win'], placar['loss'], (' · %.1f%%' % (placar['win'] * 100.0 / n)).replace('.', ',') if n else '')
-        self._vai({'op': 'manda' if (fim is None and not st.get('passos')) else 'edita', 'tipo': tipo, 'chave': chave, 'txt': txt})
+        self._vai({'op': 'manda' if (fim is None and not st.get('passos')) else 'edita', 'tipo': tipo, 'chave': chave, 'txt': txt,
+                   'img': '%s-%s' % (tipo, 'sinal' if fim is None else ('win' if fim else 'loss'))})   # SALA-PRECISAO-IMG-V1
 
     def aviso(self, txt, botao=False):
         self._vai({'op': 'manda', 'tipo': 'av', 'chave': None, 'txt': txt, 'botao': botao})
@@ -877,9 +960,18 @@ def register_sala_precisao(app):
                 c = sala.tg.cfg()
                 ok, erro, j = _tg_call('sendMessage', {'chat_id': c['chat'], 'message_thread_id': c['top'].get(tipo), 'parse_mode': 'HTML',
                                                        'text': '🧪 <b>Teste</b> · %s · Alpha Sinais Precisão\nSe esta mensagem apareceu neste tópico, o robô consegue postar aqui.' % CAB.get(tipo, tipo)})
+                ce = sala.tg.cfg_es()   # SALA-PRECISAO-ES-V1
+                if ce:
+                    ok2, erro2, j2 = _tg_call('sendMessage', {'chat_id': ce['chat'], 'message_thread_id': ce['top'].get(tipo), 'parse_mode': 'HTML',
+                                                              'text': es_txt('🧪 <b>Teste</b> · %s · Alpha Sinais Precisão\nSe esta mensagem apareceu neste tópico, o robô consegue postar aqui.' % CAB.get(tipo, tipo)).replace('SOBE / DESCE', 'SUBE / BAJA')})
+                    return jsonify({'ok': ok and ok2, 'erro': erro, 'erro_es': erro2})
                 return jsonify({'ok': ok, 'erro': erro})
+            elif ac in ('es_liga', 'es_desliga'):
+                kv.set(P + 'tg_es_off', '0' if ac == 'es_liga' else '1')
+            elif ac in ('img_liga', 'img_desliga'):
+                kv.set(P + 'tg_img_off', '0' if ac == 'img_liga' else '1')
         c = sala.tg.cfg()
-        return jsonify({'ok': True, 'cfg': c, 'tg': {k: sala.tg.ligado(k) for k in TIPOS}, 'erro': sala.tg.erro})
+        return jsonify({'ok': True, 'cfg': c, 'tg': {k: sala.tg.ligado(k) for k in TIPOS}, 'erro': sala.tg.erro, 'es': sala.tg.cfg_es(), 'erro_es': sala.tg.erro_es, 'fotos': sala.tg.fotos()})
 
     DIA_C = {}
 

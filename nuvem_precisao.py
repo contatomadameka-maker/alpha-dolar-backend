@@ -799,6 +799,12 @@ class Nuvem(object):
             st = ((j or {}).get('result') or {}) if ok else {}
             s = st.get('status') or ''
             mem = s in ('creator', 'administrator', 'member') or (s == 'restricted' and bool(st.get('is_member')))
+            ce = self.sala.tg.cfg_es() if (not mem and hasattr(self.sala.tg, 'cfg_es')) else None   # NUVEM-PRECISAO-ES-V1: vale o grupo em espanhol
+            if ce:
+                ok2, erro2, j2 = SP._tg_call('getChatMember', {'chat_id': ce['chat'], 'user_id': int(uid)})
+                st2 = ((j2 or {}).get('result') or {}) if ok2 else {}
+                s2 = st2.get('status') or ''
+                mem = s2 in ('creator', 'administrator', 'member') or (s2 == 'restricted' and bool(st2.get('is_member')))
             r = (True, bool(mem), time.time())
         self.tgc[pessoa] = r
         return r[0], r[1]
@@ -937,7 +943,8 @@ def register_nuvem_precisao(app, sala):
         if not p:
             return jsonify({'ok': False, 'erro': 'conta invalida'}), 400
         con, mem = nv.membro(p, forca=request.args.get('forca') == '1')
-        return jsonify({'ok': True, 'conectado': con, 'membro': mem, 'grupo': sala.tg.cfg().get('link')})
+        ce = sala.tg.cfg_es() if (request.args.get('lang') == 'es' and hasattr(sala.tg, 'cfg_es')) else None
+        return jsonify({'ok': True, 'conectado': con, 'membro': mem, 'grupo': (ce or sala.tg.cfg()).get('link')})
 
     @app.route('/api/nuvem-precisao/ligar', methods=['POST'])
     def _npr_ligar():
@@ -956,7 +963,7 @@ def register_nuvem_precisao(app, sala):
         p = pessoa_ok(d.get('pessoa'))
         con, mem = nv.membro(p, forca=True) if p else (False, False)
         if not mem:
-            return jsonify({'ok': False, 'erro': 'entre no grupo do Telegram da Alpha Sinais Precisão para ligar o robô (botão do Telegram na página)', 'tg': True}), 403
+            return jsonify({'ok': False, 'erro': 'entre no grupo do Telegram da Alpha Sinais Precisão (ou Alpha Señales Precisión) para ligar o robô (botão do Telegram na página)', 'tg': True}), 403
         if str(info.get('tipo')) == 'real':
             nvp = _nivel_plano(str(d.get('token') or ''))
             if nvp is None:
