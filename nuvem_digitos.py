@@ -20,7 +20,7 @@ import os, json, time, math, queue, hashlib, threading, atexit, traceback
 import urllib.request, urllib.error
 from datetime import datetime, timezone, timedelta
 
-VERSAO = 'NUVEM-DIGITOS-V1.12'  # V1.12 NUVEM-DIGITOS-DEGRAU-V1: trava em degraus (a cada +$D de lucro guarda 50%; não entra se a entrada puder descer abaixo do piso) ·  # V1.11 NUVEM-DIGITOS-CICLOS-V1: ciclos de gale (o ciclo novo continua o gale) + pausa entre ciclos + se perder tudo: volta à entrada ou para ·  # V1.10 NUVEM-PLANO-V1: conta real so com plano ·  # V1.9 NUVEM-GALES-V1: até 20 gales (continua nos próximos sinais), esperar N LOSS da sala, placar da sala ·  # V1.8: hora do tick = a do tick de saída (não a do último preço consultado) · V1.7 V1.7: entrada da nuvem vai pro Robô x Sala pela rota /api/sala-digitos/robo · V1.6 V1.6: diagnóstico vale para todos os processos (fica no Redis) · V1.5 V1.5: grava no Robô x Sala pelo mesmo armazenamento que a sala usa · V1.4 V1.4: dígito = o tick que a sala julgou (o seguinte ao sinal) + entradas da nuvem no Robô x Sala do admin · V1.3 V1.3: dígito de saída certo (texto da Deriv, casas do mercado ou o tick que a sala viu) · V1.2 V1.2: estado traz a situação da sala (ligada/viva) · V1.1  # V1.1: sinal do motor marcado no próprio tick (gunicorn preload) + cada contrato conta 1 vez só
+VERSAO = 'NUVEM-DIGITOS-V1.13'  # V1.13 NUVEM-DIGITOS-LOSS5-V1: recuperar depois de 1 a 5 LOSS da sala (a recuperacao espera ate 24 h) + pular ate 6 sinais · V1.12  # V1.12 NUVEM-DIGITOS-DEGRAU-V1: trava em degraus (a cada +$D de lucro guarda 50%; não entra se a entrada puder descer abaixo do piso) ·  # V1.11 NUVEM-DIGITOS-CICLOS-V1: ciclos de gale (o ciclo novo continua o gale) + pausa entre ciclos + se perder tudo: volta à entrada ou para ·  # V1.10 NUVEM-PLANO-V1: conta real so com plano ·  # V1.9 NUVEM-GALES-V1: até 20 gales (continua nos próximos sinais), esperar N LOSS da sala, placar da sala ·  # V1.8: hora do tick = a do tick de saída (não a do último preço consultado) · V1.7 V1.7: entrada da nuvem vai pro Robô x Sala pela rota /api/sala-digitos/robo · V1.6 V1.6: diagnóstico vale para todos os processos (fica no Redis) · V1.5 V1.5: grava no Robô x Sala pelo mesmo armazenamento que a sala usa · V1.4 V1.4: dígito = o tick que a sala julgou (o seguinte ao sinal) + entradas da nuvem no Robô x Sala do admin · V1.3 V1.3: dígito de saída certo (texto da Deriv, casas do mercado ou o tick que a sala viu) · V1.2 V1.2: estado traz a situação da sala (ligada/viva) · V1.1  # V1.1: sinal do motor marcado no próprio tick (gunicorn preload) + cada contrato conta 1 vez só
 API = 'https://api.derivws.com/trading/v1/options'
 APP_ID = os.environ.get('DERIV_OAUTH_APP_ID', '34lv1PuWzjElEuwWcDLyr')
 BRT = timezone(timedelta(hours=-3))
@@ -574,9 +574,9 @@ class Nuvem(object):
             feitos = [x for x in self.ciclos_sala(1)[:60] if x.get('res') in ('win', 'loss') and float(x.get('conf') or x.get('t') or 0) > te + 2]
             ciclo['pulou'] = len(feitos)
             return len(feitos) >= need, 'pulando sinais inteiros da sala (%d de %d)' % (min(len(feitos), need), need)
-        if cp in ('l1', 'l2', 'l3'):   # NUVEM-DIGITOS-LOSSN-V1: esperar a sala dar N LOSS (sinais inteiros que começaram depois da entrada perdida)
+        if cp in ('l1', 'l2', 'l3', 'l4', 'l5'):   # NUVEM-DIGITOS-LOSS5-V1: ate 5 LOSS da sala   # NUVEM-DIGITOS-LOSSN-V1: esperar a sala dar N LOSS (sinais inteiros que começaram depois da entrada perdida)
             need, te = int(cp[1:]), float(ciclo.get('te') or ciclo.get('t') or 0)
-            n = len([x for x in self.ciclos_sala(1)[:60] if x.get('res') == 'loss' and float(x.get('conf') or x.get('t') or 0) > te + 2])
+            n = len([x for x in self.ciclos_sala(2)[:400] if x.get('res') == 'loss' and float(x.get('conf') or x.get('t') or 0) > te + 2])
             return n >= need, 'esperando a sala dar %d LOSS (%d de %d)' % (need, min(n, need), need)
         if cp.startswith('m'):   # pausa em minutos
             falta = tl + int(cp[1:] or 0) * 60 - time.time()
@@ -706,7 +706,7 @@ class Nuvem(object):
         cont = False
         if g == 0:
             n0 = int(ciclo.get('n', ciclo.get('g', 0)) or 0)
-            cont = bool(ciclo.get('perdeu')) and n0 < NT and time.time() - float(ciclo.get('t') or 0) < 3 * 3600
+            cont = bool(ciclo.get('perdeu')) and n0 < NT and time.time() - float(ciclo.get('t') or 0) < (24 if str(u.get('cp') or '').startswith('l') else 3) * 3600   # LOSS5: esperar LOSS da sala pode levar horas
             if cont and CC > 1 and _ini_rec(n0 + 1, gmax, gr):   # ciclo novo: respeita a pausa escolhida
                 ok, porque = self.pausa_ok(u, ciclo)
                 hr = datetime.now(BRT).strftime('%H:%M:%S')   # NUVEM-DIGITOS-PULO-LOG-V1: deixa escrito no registro o que pulou e onde a recuperação entrou
@@ -1025,7 +1025,7 @@ def register_nuvem_digitos(app):
         u['trava'] = int(num(cf.get('trava'), 0, 0, 90))
         u['D'] = num(cf.get('D'), 0, 0, 1000)   # V1.12: trava em degraus
         u['travaOn'] = False
-        u['cp'] = str(cf.get('cp') or 'n0') if str(cf.get('cp') or 'n0') in ('n0', 's1', 's2', 's3', 's4', 's5', 'l1', 'l2', 'l3', 'm1', 'm3', 'm5', 'm10') else 'n0'
+        u['cp'] = str(cf.get('cp') or 'n0') if str(cf.get('cp') or 'n0') in ('n0', 's1', 's2', 's3', 's4', 's5', 's6', 'l1', 'l2', 'l3', 'l4', 'l5', 'm1', 'm3', 'm5', 'm10') else 'n0'
         u['cFim'] = 'parar' if cf.get('cFim') == 'parar' else 'reset'
         u['fase_ciclo'] = ''
         u['base_pct'] = num(cf.get('base_pct'), 0, 0, 20)      # NUVEM-PORCENTO-V1
