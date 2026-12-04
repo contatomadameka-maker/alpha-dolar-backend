@@ -4429,6 +4429,13 @@ try:
 except Exception as _e_td:
     print('[TravaDiag] nao registrou:', _e_td)
 
+# ALPHA-AGENTE-V1: chat que monta e liga os robos da nuvem (a IA so entende o pedido)
+try:
+    from alpha_agente import register_alpha_agente
+    register_alpha_agente(app)
+except Exception as _e_aag:
+    print('[AlphaAgente] nao registrou:', _e_aag)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
