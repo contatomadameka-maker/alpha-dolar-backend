@@ -19,7 +19,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-VISAO-V3.3'  # V3.3: 300 velas (5 h) + laboratório 12/24/48 h com a linha de 2h30 ·  # V3.2: mostra qual filtro segurou a entrada ·   # V3.1: gale imediato, tempo de análise, tendência longa, gatilho MM9, laboratório ·   # V3: indicadores alinhados (todos a favor da tendência, quase sem NEUTRO) + entrada só no tick a favor + placar novo
+VERSAO = 'NUVEM-VISAO-V4'  # V4: Padrões Alpha no automático (Radar de Canal, Linha Mestra, Escada de Topos, Muralha, Elástico) + laboratório por padrão (VISAO-PADROES-V1) · V3.3: 300 velas (5 h) + laboratório 12/24/48 h com a linha de 2h30 ·  # V3.2: mostra qual filtro segurou a entrada ·   # V3.1: gale imediato, tempo de análise, tendência longa, gatilho MM9, laboratório ·   # V3: indicadores alinhados (todos a favor da tendência, quase sem NEUTRO) + entrada só no tick a favor + placar novo
 VERSAO_V27 = 'NUVEM-VISAO-V2.7'   # V2.7: a trava só arma quando o lucro cobre uma entrada (não para no negativo) e confere de novo antes de parar
 VERSAO_V26 = 'NUVEM-VISAO-V2.6'   # V2.6: encerrar com o robô já parado não apaga o motivo (a trava não volta na sessão nova)
 VERSAO_V25 = 'NUVEM-VISAO-V2.5'   # V2.5: lixeira do histórico
@@ -41,7 +41,7 @@ LTK = {}
 EST = {'pausa': False, 'ws': '', 'ticks': 0, 'hist': {}}
 BRT = timezone(timedelta(hours=-3))
 INDS = ['tf', 'mm', 'fb', 'td', 'rsi']
-NIND = {'tf': 'Topo e Fundo', 'mm': 'Médias Móveis', 'fb': 'Fibonacci', 'td': 'Tendência', 'rsi': 'RSI'}
+NIND = {'tf': 'Picos e Vales', 'mm': 'Onda das Médias', 'fb': 'Régua Áurea', 'td': 'Bússola', 'rsi': 'Termômetro'}   # VISAO-PADROES-V1: nomes Alpha
 MODOS = {'conservador': 1, 'moderado': 2, 'agressivo': 4}
 PAY0 = .80
 T_ANALISE, T_ANALISE_GALE = 7.0, 6.0       # segundos de análise mostrados na tela antes de entrar
@@ -242,6 +242,191 @@ def _mm9x(cs):
     return None
 
 
+# ---------- VISAO-PADROES-V1: Padrões Alpha (desenhados no gráfico e usados no automático) ----------
+PADS = ['cn', 'lt', 'es', 'sr', 'bb']
+NPAD = {'cn': 'Radar de Canal', 'lt': 'Linha Mestra', 'es': 'Escada de Topos', 'sr': 'Muralha', 'bb': 'Elástico'}
+
+
+def _atr(cs, n=30):
+    n = min(n, len(cs))
+    return (sum(v[2] - v[3] for v in cs[-n:]) / float(n)) or 1e-9
+
+
+def _piv(cs, ini, fim, q=3):
+    """topos e fundos (fractal: a vela é o maior/menor de q velas para cada lado)"""
+    H, L = [], []
+    for i in range(max(ini, q), min(fim, len(cs) - q)):
+        h, l = cs[i][2], cs[i][3]
+        if all(h >= cs[j][2] for j in range(i - q, i + q + 1)) and any(h > cs[j][2] for j in range(i - q, i + q + 1) if j != i):
+            H.append(i)
+        if all(l <= cs[j][3] for j in range(i - q, i + q + 1)) and any(l < cs[j][3] for j in range(i - q, i + q + 1) if j != i):
+            L.append(i)
+    return H, L
+
+
+def padroes(cs):
+    """cada padrão devolve {'dir': 'u'|'d'|None, 'gat': True quando o gatilho disparou na ÚLTIMA vela, 'tag', 'txt', 'alvo', 'stop'} + o que desenhar"""
+    out = {}
+    n = len(cs)
+    if n < 80:
+        return out
+    k = n - 1
+    atr = _atr(cs)
+    c, o = cs[k][4], cs[k][1]
+    baixa, alta = c < o, c > o
+    # 1) Radar de Canal: regressão das últimas 60 velas, bordas paralelas no topo e no fundo do preço
+    N = 60
+    i0 = k - N + 1
+    ys = [cs[i][4] for i in range(i0, k + 1)]
+    mx, my = (N - 1) / 2.0, sum(ys) / float(N)
+    sl = sum((i - mx) * (y - my) for i, y in enumerate(ys)) / (sum((i - mx) ** 2 for i in range(N)) or 1e-9)
+    base = lambda i: my + sl * (i - i0 - mx)
+    up = max(cs[i][2] - base(i) for i in range(i0, k + 1))
+    dn = min(cs[i][3] - base(i) for i in range(i0, k + 1))
+    w = up - dn
+    cn = {'dir': None, 'gat': False, 'i0': i0, 'sl': sl, 'b0': base(i0), 'up': up, 'dn': dn}
+    if w > 3 * atr:
+        top_k, bot_k = base(k) + up, base(k) + dn
+        tocou_t = max(cs[k - j][2] for j in range(3)) >= top_k - .12 * w
+        tocou_f = min(cs[k - j][3] for j in range(3)) <= bot_k + .12 * w
+        if tocou_t and c < top_k - .2 * w and baixa:
+            cn.update(dir='d', gat=True, tag='TOQUE NO TOPO', txt='tocou o topo do canal e voltou', alvo=base(k), stop=top_k + .3 * atr)
+        elif tocou_f and c > bot_k + .2 * w and alta:
+            cn.update(dir='u', gat=True, tag='TOQUE NO FUNDO', txt='tocou o fundo do canal e voltou', alvo=base(k), stop=bot_k - .3 * atr)
+        else:
+            cn['dir'] = 'u' if sl > 0 else 'd'
+    out['cn'] = cn
+    H, L = _piv(cs, k - 120, k + 1)
+    # 2) Linha Mestra: LTA (fundos subindo) rompida para baixo = VENDA · LTB (topos descendo) rompida para cima = COMPRA
+    lt = {'dir': None, 'gat': False}
+    cand = []
+    if len(L) >= 2 and cs[L[-1]][3] > cs[L[-2]][3]:
+        a_, b_ = L[-2], L[-1]
+        f = lambda i, a_=a_, b_=b_: cs[a_][3] + (cs[b_][3] - cs[a_][3]) * (i - a_) / float(b_ - a_)
+        cand.append(('LTA', a_, b_, f, 'd'))
+    if len(H) >= 2 and cs[H[-1]][2] < cs[H[-2]][2]:
+        a_, b_ = H[-2], H[-1]
+        f = lambda i, a_=a_, b_=b_: cs[a_][2] + (cs[b_][2] - cs[a_][2]) * (i - a_) / float(b_ - a_)
+        cand.append(('LTB', a_, b_, f, 'u'))
+    for nm, a_, b_, f, d in sorted(cand, key=lambda z: -z[2]):
+        lt.update(nm=nm, a=a_, b=b_, ya=f(a_), yb=f(b_), sl=(f(b_) - f(a_)) / float(b_ - a_))
+        antes = [cs[k - j][4] for j in range(1, 4)]
+        if d == 'd' and c < f(k) - .1 * atr and any(x >= f(k - j - 1) for j, x in enumerate(antes)) and baixa:
+            alt = max(cs[i][2] - f(i) for i in range(a_, k + 1))
+            lt.update(dir='d', gat=True, tag='ROMPIMENTO DA LTA', txt='rompeu a linha de alta (LTA)', alvo=c - alt, stop=max(cs[k][2], cs[k - 1][2]) + .3 * atr)
+            break
+        if d == 'u' and c > f(k) + .1 * atr and any(x <= f(k - j - 1) for j, x in enumerate(antes)) and alta:
+            alt = max(f(i) - cs[i][3] for i in range(a_, k + 1))
+            lt.update(dir='u', gat=True, tag='ROMPIMENTO DA LTB', txt='rompeu a linha de baixa (LTB)', alvo=c + alt, stop=min(cs[k][3], cs[k - 1][3]) - .3 * atr)
+            break
+        lt['dir'] = 'u' if (d == 'd') == (c > f(k)) else 'd'
+        break
+    out['lt'] = lt
+    # 3) Escada de Topos: 3 topos que não passam do anterior (exaustão) + rompimento do fundo do meio = VENDA (e o espelho nos fundos)
+    es = {'dir': None, 'gat': False, 'H': H[-4:], 'L': L[-4:]}
+    if len(H) >= 3:
+        h3 = H[-3:]
+        vs = [cs[i][2] for i in h3]
+        meio = [i for i in L if h3[0] < i < h3[2]]
+        if meio and vs[2] <= max(vs[0], vs[1]) + .3 * atr:
+            pesc = min(cs[i][3] for i in meio)
+            if c < pesc and cs[k - 1][4] >= pesc - .05 * atr and baixa:
+                es.update(dir='d', gat=True, tag='3º TOPO + ROMPIMENTO', txt='3 topos sem força e rompeu o fundo do meio', lado='t', num=h3, linha=pesc,
+                          alvo=pesc - (max(vs) - pesc), stop=vs[2] + .2 * atr)
+    if not es['gat'] and len(L) >= 3:
+        l3 = L[-3:]
+        vs = [cs[i][3] for i in l3]
+        meio = [i for i in H if l3[0] < i < l3[2]]
+        if meio and vs[2] >= min(vs[0], vs[1]) - .3 * atr:
+            pesc = max(cs[i][2] for i in meio)
+            if c > pesc and cs[k - 1][4] <= pesc + .05 * atr and alta:
+                es.update(dir='u', gat=True, tag='3º FUNDO + ROMPIMENTO', txt='3 fundos segurando e rompeu o topo do meio', lado='f', num=l3, linha=pesc,
+                          alvo=pesc + (pesc - min(vs)), stop=vs[2] - .2 * atr)
+    if not es['gat'] and H and L:
+        es['dir'] = 'u' if H[-1] > L[-1] and len(H) > 1 and cs[H[-1]][2] > cs[H[-2]][2] else 'd'
+    out['es'] = es
+    # 4) Muralha: faixa de preço onde o mercado bateu e voltou 4 vezes ou mais (pivôs das últimas 4 h) · encostou e foi rejeitado = entra contra
+    H2, L2 = _piv(cs, k - 240, k - 3)
+    lv = sorted([cs[i][2] for i in H2] + [cs[i][3] for i in L2])
+    zonas, g = [], []
+    for v in lv:
+        if g and v - g[0] > .6 * atr:
+            if len(g) >= 3:
+                zonas.append((sum(g) / len(g), len(g)))
+            g = []
+        g.append(v)
+    if len(g) >= 3:
+        zonas.append((sum(g) / len(g), len(g)))
+    sr = {'dir': None, 'gat': False, 'z': [[round(z, 5), m] for z, m in zonas]}
+    for z, m in sorted(zonas, key=lambda q: abs(q[0] - c)):
+        if m < 4:
+            continue
+        if cs[k - 1][2] >= z - .1 * atr and abs(cs[k - 1][4] - z) < .35 * atr and c < z - .4 * atr and baixa:
+            sr.update(dir='d', gat=True, tag='REJEIÇÃO NA MURALHA', txt='bateu na muralha (%d toques) e voltou' % m, zona=z, alvo=c - 1.5 * atr, stop=z + .5 * atr)
+            break
+        if cs[k - 1][3] <= z + .1 * atr and abs(cs[k - 1][4] - z) < .35 * atr and c > z + .4 * atr and alta:
+            sr.update(dir='u', gat=True, tag='APOIO NA MURALHA', txt='segurou na muralha (%d toques) e voltou' % m, zona=z, alvo=c + 1.5 * atr, stop=z - .5 * atr)
+            break
+    if not sr['gat'] and zonas:
+        z = min(zonas, key=lambda q: abs(q[0] - c))[0]
+        sr['dir'] = 'u' if c > z else 'd'
+    out['sr'] = sr
+    # 5) Elástico: bandas de 20 velas e 2 desvios · fechou fora e voltou para dentro = volta para a média
+    def bb_(i):
+        xs = [cs[j][4] for j in range(i - 19, i + 1)]
+        m = sum(xs) / 20.0
+        dv = (sum((x - m) ** 2 for x in xs) / 20.0) ** .5
+        return m, m + 2 * dv, m - 2 * dv
+    m1, u1, d1 = bb_(k - 1)
+    m0, u0, d0 = bb_(k)
+    bb = {'dir': 'u' if c > m0 else 'd', 'gat': False}
+    if u0 - d0 > 2 * atr:
+        if cs[k - 1][4] > u1 and c < u0 and baixa:
+            bb.update(dir='d', gat=True, tag='VOLTOU PRA DENTRO', txt='esticou acima da banda e voltou', alvo=m0, stop=max(cs[k][2], cs[k - 1][2]) + .3 * atr)
+        elif cs[k - 1][4] < d1 and c > d0 and alta:
+            bb.update(dir='u', gat=True, tag='VOLTOU PRA DENTRO', txt='esticou abaixo da banda e voltou', alvo=m0, stop=min(cs[k][3], cs[k - 1][3]) - .3 * atr)
+    out['bb'] = bb
+    return out
+
+
+def analisa_pad(cs, pads=None):
+    """VISAO-PADROES-V1: o padrão que disparou na última vela (se vários, o que tem mais indicadores da Visão concordando)"""
+    P = padroes(cs)
+    if not P:
+        return None
+    a0 = analisa(cs)
+    melhor = None
+    for kk in (pads or PADS):
+        q = P.get(kk) or {}
+        if not q.get('gat'):
+            continue
+        apoio = sum(1 for v in ((a0 or {}).get('V') or {}).values() if v == q['dir'])
+        if melhor is None or apoio > melhor[1]:
+            melhor = (kk, apoio)
+    if not melhor:
+        return None
+    kk, apoio = melhor
+    q = P[kk]
+    d = q['dir']
+    return {'V': {kk: d}, 'u': 1 if d == 'u' else 0, 'd': 1 if d == 'd' else 0, 'dir': d, 'n': 5, 'conf': 100, 'forca': apoio,
+            'rsi': (a0 or {}).get('rsi'), 'p': cs[-1][4], 'pad': kk, 'tv': cs[-1][0], 'tag': q.get('tag'), 'alvo': q.get('alvo'), 'stop': q.get('stop'),
+            'mot': '%s: %s%s' % (NPAD[kk], q.get('txt'), (' · %d de 5 indicadores a favor' % apoio) if a0 else ''),
+            'hi': (a0 or {}).get('hi'), 'lo': (a0 or {}).get('lo'), 'ti': (a0 or {}).get('ti'), 'tl': (a0 or {}).get('tl')}
+
+
+def fechadas(cs):
+    """só as velas já fechadas (a última do leitor ainda está se formando)"""
+    if cs and cs[-1][0] + 60 > time.time():
+        return cs[:-1]
+    return cs
+
+
+def analisa_u(cs, u):
+    if (u or {}).get('jeito') == 'pad':
+        return analisa_pad(fechadas(cs), u.get('pads') or PADS)
+    return analisa(cs)
+
+
 def laboratorio(mk, horas, prog=None):
     """NUVEM-VISAO-LAB-V1: busca na Deriv as velas de 1 min e os ticks das últimas N horas de um mercado e confere,
     vela a vela, o que cada jeito de analisar teria feito com Sobe/Desce de 5 ticks (entrada = 1º tick depois da decisão,
@@ -315,6 +500,7 @@ def laboratorio(mk, horas, prog=None):
     import bisect
     VAR = [('v3', 'Visão atual (3 de 5) · 5 h de velas', {}), ('v150', 'Visão com 2h30 de velas (como era)', {}), ('v3c4', 'Visão 4 de 5', {'cmin': 4}), ('lg', 'Visão + tendência longa', {'lg': 1}),
            ('pb', 'Visão + gatilho MM9', {'pb': 1}), ('lgpb', 'Visão + tendência longa + MM9', {'lg': 1, 'pb': 1}),
+           ('pad', 'Padrões Alpha (qualquer um)', None)] + [('p_' + q, NPAD[q] + ' (padrão)', None) for q in PADS] + [
            ('mm9x', 'Cruzamento da MM9 (palpite do estilo deles)', None), ('contra', 'Contrário da Visão (teste)', None), ('moeda', 'Cara ou coroa (comparação)', None)]
     R = {k: {'nome': nm, 'n': 0, 'w': 0, 'c1': [0, 0], 'c2': [0, 0], 'pl1': 0.0, 'pl2': 0.0} for k, nm, _ in VAR}
     rnd = _rd.Random(7)
@@ -337,6 +523,7 @@ def laboratorio(mk, horas, prog=None):
         janela = cs[max(0, k - 299):k + 1]
         a = analisa(janela)
         a150 = analisa(cs[max(0, k - 149):k + 1])
+        PD = padroes(janela)   # VISAO-PADROES-V1
         for key, nm, opt in VAR:
             if tdec < ocupado[key]:
                 continue
@@ -349,6 +536,16 @@ def laboratorio(mk, horas, prog=None):
                 if not a or a['n'] < int(u.get('cmin') or 3) or not filtros(janela, a, u):
                     continue
                 d = a['dir'] if key != 'contra' else ('d' if a['dir'] == 'u' else 'u')
+            elif key == 'pad':
+                ap = analisa_pad(janela)
+                if not ap:
+                    continue
+                d = ap['dir']
+            elif key.startswith('p_'):
+                q = PD.get(key[2:]) or {}
+                if not q.get('gat'):
+                    continue
+                d = q['dir']
             elif key == 'mm9x':
                 d = _mm9x(janela)
                 if not d:
@@ -692,15 +889,23 @@ class NuvemVisao(object):
     def varre(self, u, so=None):
         sc, melhor, bloq = {}, None, {}
         for s in (so or u['mks']):
-            a = analisa(list(VELAS.get(s) or []))
-            if not a:
+            a = analisa_u(list(VELAS.get(s) or []), u)   # VISAO-PADROES-V1
+            if u.get('jeito') == 'pad':
+                P_ = padroes(fechadas(list(VELAS.get(s) or [])))
+                sc[s] = [sum(1 for kk in (u.get('pads') or PADS) if (P_.get(kk) or {}).get('dir') == 'u'), sum(1 for kk in (u.get('pads') or PADS) if (P_.get(kk) or {}).get('dir') == 'd')]
+                if a and [s, a.get('pad'), a.get('tv')] == list(u.get('pult') or []):   # o mesmo gatilho (mesma vela) não entra 2 vezes
+                    a = None
+                if not a:
+                    continue
+            elif not a:
                 sc[s] = [0, 0]
                 continue
-            sc[s] = [a['u'], a['d']]
+            else:
+                sc[s] = [a['u'], a['d']]
             if a['n'] >= int(u.get('cmin') or 3) and (u.get('lg') or u.get('pb')):   # NUVEM-VISAO-V3.2: guarda o motivo do filtro
                 pq = porque(list(VELAS.get(s) or []), a, u)
                 if pq:
-                    bloq[s] = '%s tem %d de 5 para %s, mas %s' % (NOME[s], a['n'], 'ALTA' if a['dir'] == 'u' else 'BAIXA', pq)
+                    bloq[s] = ('%s armou %s para %s, mas %s' % (NOME[s], NPAD.get(a.get('pad'), ''), 'ALTA' if a['dir'] == 'u' else 'BAIXA', pq)) if a.get('pad') else ('%s tem %d de 5 para %s, mas %s' % (NOME[s], a['n'], 'ALTA' if a['dir'] == 'u' else 'BAIXA', pq))
             if a['n'] >= int(u.get('cmin') or 3) and filtros(list(VELAS.get(s) or []), a, u) and (melhor is None or (a['n'], a['forca']) > (melhor[1]['n'], melhor[1]['forca'])):
                 melhor = (s, a)
         u['scan'] = sc
@@ -728,7 +933,7 @@ class NuvemVisao(object):
                 return False
             u.pop('an_ate', None)
             mk = (u.get('an') or {}).get('mk')
-            a = analisa(list(VELAS.get(mk) or [])) if mk else None
+            a = (dict(u.get('an') or {}) or None) if u.get('jeito') == 'pad' else (analisa(list(VELAS.get(mk) or [])) if mk else None)   # VISAO-PADROES-V1
             if not a or a['n'] < int(u.get('cmin') or 3) or not filtros(list(VELAS.get(mk) or []), a, u):
                 u['fase'] = 'a confluência sumiu no último segundo: analisando de novo'
                 u['an'] = None
@@ -770,8 +975,11 @@ class NuvemVisao(object):
             elif not g:
                 u['ciclo'] = {'nivel': 0, 'perda': 0.0, 'base': self.base(u), 'mk': mk, 'lado': lado, 'cic': 1, 'V': a['V']}
                 u['hseq'] = 0
-            self.op_log(conta, {'t': int(time.time()), 'aviso': '👁 %s: %d de 5 indicadores para %s (%s)%s' % (
-                NOME[mk], a['n'], 'ALTA' if a['dir'] == 'u' else 'BAIXA', a['mot'], (' · GALE %d' % u['ciclo']['nivel']) if u['ciclo']['nivel'] else '')})
+            if a.get('pad'):
+                u['pult'] = [mk, a.get('pad'), a.get('tv')]
+            self.op_log(conta, {'t': int(time.time()), 'aviso': ('👁 %s: %s para %s (%s)%s' % (
+                NOME[mk], NPAD.get(a.get('pad'), 'padrão'), 'ALTA' if a['dir'] == 'u' else 'BAIXA', a['mot'], (' · GALE %d' % u['ciclo']['nivel']) if u['ciclo']['nivel'] else '')) if a.get('pad') else ('👁 %s: %d de 5 indicadores para %s (%s)%s' % (
+                NOME[mk], a['n'], 'ALTA' if a['dir'] == 'u' else 'BAIXA', a['mot'], (' · GALE %d' % u['ciclo']['nivel']) if u['ciclo']['nivel'] else ''))})
             self.compra(conta, c, u)
             return True
         so = None
@@ -785,13 +993,16 @@ class NuvemVisao(object):
             bq = list((u.get('bloq') or {}).values())
             if bq:
                 u['fase'] = 'IA esperando: ' + bq[0]
+            elif u.get('jeito') == 'pad':   # VISAO-PADROES-V1
+                u['fase'] = 'IA procurando os Padrões Alpha em %d mercados (%s) · nenhum armou agora' % (len(u['mks']), ', '.join(NPAD[kk] for kk in (u.get('pads') or PADS)))
             else:
                 u['fase'] = 'IA analisando %d mercados · nenhum com %d de 5 indicadores a favor agora%s' % (
                     len(u['mks']), int(u.get('cmin') or 3), (' · mais perto: %s %d/5' % (NOME[top], max(u['scan'][top]))) if top else '')
             u['an'] = None
-            lim = 900 if (u.get('lg') or u.get('pb')) else 180   # NUVEM-VISAO-V3.2: com filtros a espera é maior
+            lim = 900 if (u.get('lg') or u.get('pb') or u.get('jeito') == 'pad') else 180   # NUVEM-VISAO-V3.2: com filtros a espera é maior
             if op == 'ia' and not g and espera > lim:
                 self.para(conta, u, ('SEM ENTRADA em %d minutos: %s. Nada foi operado; os filtros (tendência longa / MM9) deixam a entrada rara.' % (lim // 60, bq[0])) if bq else
+                          ('SEM PADRÃO: em %d minutos nenhum Padrão Alpha armou nos mercados escolhidos. Nada foi operado; tente de novo.' % (lim // 60)) if u.get('jeito') == 'pad' else
                           'SEM CONFLUÊNCIA: em %d minutos nenhum mercado teve %d de 5 indicadores a favor. Nada foi operado; tente de novo.' % (lim // 60, int(u.get('cmin') or 3)))
             return True
         u.pop('t_busca', None)
@@ -1147,6 +1358,7 @@ def register_nuvem_visao(app):
              'trava': int(num(cf.get('trava'), 0, 0, 90)), 'travaOn': bool(u0.get('travaOn')) if continua else False,
              'qtd': int(num(cf.get('qtd'), 1, 0, 50)), 'pia': int(num(cf.get('pia'), 60, 0, 900)), 'rw': 0,
              'conf': int(num(cf.get('conf'), 0, 0, 5)),   # NUVEM-VISAO-CONF-V1
+             'jeito': 'pad' if cf.get('jeito') == 'pad' else 'conf', 'pads': [q for q in (cf.get('pads') or PADS) if q in PADS] or list(PADS),   # VISAO-PADROES-V1
              'gim': cf.get('gim') is True, 'tan': int(num(cf.get('tan'), 0, 0, 30)), 'lg': bool(cf.get('lg')), 'pb': bool(cf.get('pb')),   # NUVEM-VISAO-V3.1
              'hit': int(num(cf.get('hit'), 0, 0, 5)), 'hitm': 'win' if cf.get('hitm') == 'win' else 'loss', 'hseq': 0, 'vab': None,
              'sess': u0['sess'] if continua else {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'cw': 0, 'cl': 0},
