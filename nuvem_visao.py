@@ -19,7 +19,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-VISAO-V4'  # V4: Padrões Alpha no automático (Radar de Canal, Linha Mestra, Escada de Topos, Muralha, Elástico) + laboratório por padrão (VISAO-PADROES-V1) · V3.3: 300 velas (5 h) + laboratório 12/24/48 h com a linha de 2h30 ·  # V3.2: mostra qual filtro segurou a entrada ·   # V3.1: gale imediato, tempo de análise, tendência longa, gatilho MM9, laboratório ·   # V3: indicadores alinhados (todos a favor da tendência, quase sem NEUTRO) + entrada só no tick a favor + placar novo
+VERSAO = 'NUVEM-VISAO-V4.1'  # V4.1: gale imediato no lado contrário (VISAO-GINV-V1) · V4: Padrões Alpha no automático (Radar de Canal, Linha Mestra, Escada de Topos, Muralha, Elástico) + laboratório por padrão (VISAO-PADROES-V1) · V3.3: 300 velas (5 h) + laboratório 12/24/48 h com a linha de 2h30 ·  # V3.2: mostra qual filtro segurou a entrada ·   # V3.1: gale imediato, tempo de análise, tendência longa, gatilho MM9, laboratório ·   # V3: indicadores alinhados (todos a favor da tendência, quase sem NEUTRO) + entrada só no tick a favor + placar novo
 VERSAO_V27 = 'NUVEM-VISAO-V2.7'   # V2.7: a trava só arma quando o lucro cobre uma entrada (não para no negativo) e confere de novo antes de parar
 VERSAO_V26 = 'NUVEM-VISAO-V2.6'   # V2.6: encerrar com o robô já parado não apaga o motivo (a trava não volta na sessão nova)
 VERSAO_V25 = 'NUVEM-VISAO-V2.5'   # V2.5: lixeira do histórico
@@ -1211,7 +1211,9 @@ class NuvemVisao(object):
         if u.get('gim') and g['nivel'] % T:   # NUVEM-VISAO-V3.1: gale imediato, mesmo mercado e mesma direção (sem analisar de novo)
             g['esp'] = False
             u['ciclo'] = g
-            self.op_log(conta, {'t': int(time.time()), 'aviso': '⚡ GALE %d imediato: %s %s de novo' % (g['nivel'], 'Compra' if g['lado'] == 'CALL' else 'Venda', NOME[g['mk']])})
+            if u.get('ginv'):   # VISAO-GINV-V1: o gale entra do lado contrário ao que perdeu
+                g['lado'] = 'PUT' if g['lado'] == 'CALL' else 'CALL'
+            self.op_log(conta, {'t': int(time.time()), 'aviso': '⚡ GALE %d imediato: %s %s%s' % (g['nivel'], 'Compra' if g['lado'] == 'CALL' else 'Venda', NOME[g['mk']], ' (lado contrário)' if u.get('ginv') else ' de novo')})
             self.compra(conta, c, u)
             return 'parou' if not self.ligado(conta) else 'ok'
         if g['nivel'] % T:   # ainda tem gale neste ciclo: a IA analisa de novo e entra já
@@ -1359,7 +1361,8 @@ def register_nuvem_visao(app):
              'qtd': int(num(cf.get('qtd'), 1, 0, 50)), 'pia': int(num(cf.get('pia'), 60, 0, 900)), 'rw': 0,
              'conf': int(num(cf.get('conf'), 0, 0, 5)),   # NUVEM-VISAO-CONF-V1
              'jeito': 'pad' if cf.get('jeito') == 'pad' else 'conf', 'pads': [q for q in (cf.get('pads') or PADS) if q in PADS] or list(PADS),   # VISAO-PADROES-V1
-             'gim': cf.get('gim') is True, 'tan': int(num(cf.get('tan'), 0, 0, 30)), 'lg': bool(cf.get('lg')), 'pb': bool(cf.get('pb')),   # NUVEM-VISAO-V3.1
+             'gim': cf.get('gim') is True, 'ginv': cf.get('gim') is True and cf.get('ginv') is True,   # VISAO-GINV-V1
+             'tan': int(num(cf.get('tan'), 0, 0, 30)), 'lg': bool(cf.get('lg')), 'pb': bool(cf.get('pb')),   # NUVEM-VISAO-V3.1
              'hit': int(num(cf.get('hit'), 0, 0, 5)), 'hitm': 'win' if cf.get('hitm') == 'win' else 'loss', 'hseq': 0, 'vab': None,
              'sess': u0['sess'] if continua else {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'cw': 0, 'cl': 0},
              't_sess': u0.get('t_sess') if continua else int(time.time()),
