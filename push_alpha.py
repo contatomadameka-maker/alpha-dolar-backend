@@ -21,7 +21,7 @@ Rotas:
 """
 import os, re, sys, json, time, base64, hashlib, threading, queue
 
-VERSAO = 'PUSH-ALPHA-V1.7'  # V1.7: nome do robô na 1ª linha (título: WIN/LOSS · valor · Alpha Dolar) · V1.6: Sala Precisao (sinais, resultados e o robo) · V1.5: valores em dólar e logo em seguida em real (cotação do dia) ·  # V1.4: envio em paralelo (um aparelho lento não atrasa os outros), conexão reaproveitada, Urgency high sempre, recibo de chegada (mede o atraso de cada aparelho) ·  # V1.3: aviso da operação mostra o valor da entrada e o gale ·  # V1.2: placar da sessão atualizado (lê a sessão viva do robô) ·  # V1.1: registro dos últimos avisos por aparelho, teste com atraso (app fechado), diagnóstico no Testar
+VERSAO = 'PUSH-ALPHA-V1.8'  # V1.8: TTL maior (WIN/LOSS 15 min, sinais 3 min): o Android em economia de bateria demorava mais de 2 min e o aviso era descartado · V1.7: nome do robô na 1ª linha (título: WIN/LOSS · valor · Alpha Dolar) · V1.6: Sala Precisao (sinais, resultados e o robo) · V1.5: valores em dólar e logo em seguida em real (cotação do dia) ·  # V1.4: envio em paralelo (um aparelho lento não atrasa os outros), conexão reaproveitada, Urgency high sempre, recibo de chegada (mede o atraso de cada aparelho) ·  # V1.3: aviso da operação mostra o valor da entrada e o gale ·  # V1.2: placar da sessão atualizado (lê a sessão viva do robô) ·  # V1.1: registro dos últimos avisos por aparelho, teste com atraso (app fechado), diagnóstico no Testar
 K_SUBS, K_VAPID = 'push:subs', 'push:vapid'
 CONTATO = os.environ.get('VAPID_SUB', 'mailto:suporte@alphadolar.online')
 # módulo, classe, id, nome, página
@@ -302,7 +302,7 @@ def avisar_conta(conta, tipo, rid, titulo, corpo, url, tag, chave=None, seg=90):
             alvos.append(d)
     if not alvos or (chave and not _uma_vez(chave, seg)):   # ninguém inscrito: nem toca no Redis
         return 0
-    return enfileira(alvos, titulo, corpo, url, tag, ttl=3600 if tipo == 'fim' else 120, urg='high')
+    return enfileira(alvos, titulo, corpo, url, tag, ttl=3600 if tipo == 'fim' else 900, urg='high')
 
 
 def avisar_sala(tipo, titulo, corpo, tag, chave=None):
@@ -315,7 +315,7 @@ def avisar_sala(tipo, titulo, corpo, tag, chave=None):
         es = (_es(titulo), _es(corpo))
     except Exception:
         pass
-    return enfileira(alvos, titulo, corpo, SALA_URL, tag, ttl=60 if tipo == 'sala' else 600, urg='high', es=es)
+    return enfileira(alvos, titulo, corpo, SALA_URL, tag, ttl=180 if tipo == 'sala' else 900, urg='high', es=es)
 
 
 # ---------------- ganchos nos robôs ----------------
@@ -523,7 +523,7 @@ def _aviso_precisao(ev):   # PUSH-PRECISAO-V1: sinais e resultados da Sala Preci
             es = (_es(tit), _es(corpo))
         except Exception:
             pass
-        enfileira(alvos, tit, corpo, PREC_URL, tag, ttl=60 if top == 'prec' else 600, urg='high', es=es)
+        enfileira(alvos, tit, corpo, PREC_URL, tag, ttl=180 if top == 'prec' else 900, urg='high', es=es)
     except Exception as e:
         log('aviso precisao:', e)
 
