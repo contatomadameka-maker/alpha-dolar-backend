@@ -4436,6 +4436,13 @@ try:
 except Exception as _e_aag:
     print('[AlphaAgente] nao registrou:', _e_aag)
 
+# LINHA-GLOBAL-V1: 6 robos de multiplicadores na nuvem (ouro, prata, BTC, ETH, euro)
+try:
+    from nuvem_global import register_nuvem_global
+    register_nuvem_global(app)
+except Exception as _e_glb:
+    print('[LinhaGlobal] nao registrou:', _e_glb)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
