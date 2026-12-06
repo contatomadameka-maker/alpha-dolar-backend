@@ -24,7 +24,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'LINHA-GLOBAL-V1'
+VERSAO = 'LINHA-GLOBAL-V1.1'   # V1.1: trava de proporção (alvo ≥ N× o limite) + multiplicador automático (o limite sempre cabe na entrada)
 MERC = ['frxXAUUSD', 'frxXAGUSD', 'frxXPTUSD', 'frxXPDUSD', 'cryBTCUSD', 'cryETHUSD', 'frxEURUSD']
 NOME = {'frxXAUUSD': 'Ouro', 'frxXAGUSD': 'Prata', 'frxXPTUSD': 'Platina', 'frxXPDUSD': 'Paládio',
         'cryBTCUSD': 'Bitcoin', 'cryETHUSD': 'Ethereum', 'frxEURUSD': 'Euro/Dólar'}
@@ -692,6 +692,20 @@ def _px(s, v):
         return '—'
 
 
+def escolhe_mult(da, ds, mq, Lm, rr):
+    """LINHA-GLOBAL-V1.1: o maior multiplicador (até o escolhido) em que o limite cabe na entrada (≤ 90% dela),
+    e só se o alvo for pelo menos rr× o limite. Devolve (mult, '') ou (None, motivo)."""
+    if da <= 0 or ds <= 0:
+        return None, 'alvo ou limite inválido'
+    if rr and da / ds < rr - 1e-9:
+        return None, 'o alvo (%.2f%%) é menor que %s× o limite (%.2f%%)' % (da * 100, ('%g' % rr).replace('.', ','), ds * 100)
+    ok = sorted(v for v in (Lm or [mq]) if v <= mq) or ([min(Lm)] if Lm else [mq])
+    cabe = [v for v in ok if v * ds <= 0.9]
+    if not cabe:
+        return None, 'o limite fica longe demais até com ×%d' % ok[0]
+    return max(cabe), ''
+
+
 def fechadas(cs, g, agora=None):
     """só as velas já fechadas (a última do leitor ainda está se formando)"""
     agora = agora or time.time()
@@ -1141,7 +1155,11 @@ class NuvemGlobal(object):
         da, ds = abs(alvo - px) / px, abs(stop - px) / px
         L_ = self.mults(c, s)
         mq = int(u.get('mult') or 100)
-        mult = max([v for v in L_ if v <= mq] or [min(L_) if L_ else mq])
+        mult, pq = escolhe_mult(da, ds, mq, L_, float(u.get('rr') if u.get('rr') is not None else 1))
+        if not mult:
+            u['pult'] = [s, q.get('tag'), q.get('tv')]
+            self.op_log(conta, {'t': int(time.time()), 'rb': rb, 'aviso': '⏭ %s: sinal ignorado — %s' % (NOME[s], pq)})
+            return
         st = self.stake(u, g, da, mult)
         tp, sl = r2(st * mult * da), r2(st * mult * ds)
         if sl >= st - 0.005:
@@ -1220,6 +1238,8 @@ class NuvemGlobal(object):
                    'p0': px, 'alvo': alvo, 'stop': stop, 'tp': tp, 'sl': sl, 'mult': mult, 'rob': rob, 'tag': q.get('tag'), 'mot': q.get('mot'),
                    'tmax': time.time() + ROBOS[rb]['max'] * gg, 'trail': float(q.get('trail') or 0), 'pico': px, 'tst': stop}
         tipo = 'Compra' if d == 'u' else 'Venda'
+        if mult < mq:
+            self.op_log(conta, {'t': int(time.time()), 'rb': rb, 'aviso': '⚙ multiplicador ajustado para ×%d (×%d deixaria o limite maior que a entrada)' % (mult, mq)})
         u['fase'] = '%s %s ×%d · $%.2f · alvo +$%.2f · limite −$%.2f%s' % (tipo, NOME[s], mult, u['ab']['st'], tp, sl or u['ab']['st'], (' · RECUPERAÇÃO %d' % g['nivel']) if g['nivel'] else '')
         self.op_log(conta, {'t': int(time.time()), 'rb': rb, 'aviso': '▶ %s %s ×%d · entrada $%.2f · %s' % (tipo, NOME[s], mult, u['ab']['st'], q.get('mot') or '')})
 
@@ -1401,7 +1421,7 @@ def baixa_velas(s, g, n):
     raise RuntimeError('não consegui baixar as velas: %s' % (ult or '?'))
 
 
-def simula(rb, s, x, cs, mult=100, prog=None):
+def simula(rb, s, x, cs, mult=100, prog=None, rr=1.0):
     """passa vela por vela: quando a estratégia dá sinal, entra no fechamento e anda para frente até o alvo, o limite ou o tempo máximo"""
     g = int(x.get('g') or ROBOS[rb]['g'])
     W0 = 260
@@ -1423,6 +1443,10 @@ def simula(rb, s, x, cs, mult=100, prog=None):
         alvo, stop = float(q['alvo']), float(q['stop'])
         up = d == 'u'
         if (up and not (alvo > p0 and stop < p0)) or (not up and not (alvo < p0 and stop > p0)):
+            i += 1
+            continue
+        m_, pq_ = escolhe_mult(abs(alvo - p0) / p0, abs(stop - p0) / p0, mult, None, rr)
+        if not m_:
             i += 1
             continue
         tr, tst, pico = float(q.get('trail') or 0), stop, p0
@@ -1455,7 +1479,7 @@ def simula(rb, s, x, cs, mult=100, prog=None):
             res = cs[j][4]
         mv = (res - p0) / p0 * (1 if up else -1)
         risco = abs(stop - p0) / p0
-        ops.append({'t': cs[i][0], 'dir': d, 'mv': mv, 'R': mv / (risco or 1e-9), 'pl': max(-1.0, mv * mult), 'tag': q.get('tag'), 'velas': j - i})
+        ops.append({'t': cs[i][0], 'dir': d, 'mv': mv, 'R': mv / (risco or 1e-9), 'pl': max(-1.0, mv * m_), 'tag': q.get('tag'), 'velas': j - i, 'm': m_})
         i = j + 1
     n = len(ops)
     w = sum(1 for o in ops if o['mv'] > 0)
@@ -1476,13 +1500,13 @@ def simula(rb, s, x, cs, mult=100, prog=None):
             'ult': [[o['t'], o['dir'], round(o['mv'] * 100, 3), r2(o['pl'])] for o in ops[-12:]]}
 
 
-def laboratorio(rb, s, x, mult, prog=None):
+def laboratorio(rb, s, x, mult, prog=None, rr=1.0):
     g = int(x.get('g') or ROBOS[rb]['g'])
     if prog:
         prog('baixando as velas de %s' % NOME[s])
     cs = baixa_velas(s, g, 2300)
-    r = simula(rb, s, x, cs, mult, prog)
-    r.update({'rb': rb, 'mk': s, 'g': g, 'velas': len(cs), 'de': cs[0][0] if cs else 0, 'ate': cs[-1][0] if cs else 0, 'mult': mult})
+    r = simula(rb, s, x, cs, mult, prog, rr)
+    r.update({'rb': rb, 'mk': s, 'g': g, 'velas': len(cs), 'de': cs[0][0] if cs else 0, 'ate': cs[-1][0] if cs else 0, 'mult': mult, 'rr': rr})
     return r
 
 
@@ -1615,7 +1639,7 @@ def register_nuvem_global(app):
         G = 0 if rec == 'sem' else int(num(cf.get('G'), 1, 1, 4))
         x = limpa_x(rb, cf.get('x'))
         u = {'conta': conta, 'rb': rb, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'parado': '', 't_lig': int(time.time()),
-             'mks': x['mks'], 'x': x, 'E': E, 'W': W, 'L': L, 'mult': int(num(cf.get('mult'), 100, 1, 1000)),
+             'mks': x['mks'], 'x': x, 'E': E, 'W': W, 'L': L, 'mult': int(num(cf.get('mult'), 100, 1, 1000)), 'rr': num(cf.get('rr'), 1, 0, 5),
              'rec': rec, 'G': G, 'M': num(cf.get('M'), 2, 1.2, 4), 'C': int(num(cf.get('C'), 1, 1, 5)), 'cFim': 'parar' if cf.get('cFim') == 'parar' else 'reset',
              'pc': int(num(cf.get('pc'), 0, 0, 3600)), 'pausa': int(num(cf.get('pausa'), 0, 0, 3600)), 'teto': int(num(cf.get('teto'), 0, 0, 90)),
              'trava': int(num(cf.get('trava'), 0, 0, 90)), 'D': r2(num(cf.get('D'), 0, 0, 100000)),
@@ -1755,7 +1779,8 @@ def register_nuvem_global(app):
         mk = CURTO.get(d.get('mk'), d.get('mk'))
         mk = mk if mk in x['mks'] or mk in NOME else x['mks'][0]
         mult = int(num(d.get('mult'), 100, 1, 1000))
-        ch = P + 'lab:' + hashlib.sha1(json.dumps([rb, mk, x, mult], sort_keys=True).encode()).hexdigest()[:16]
+        rr = num(d.get('rr'), 1, 0, 5)
+        ch = P + 'lab:' + hashlib.sha1(json.dumps([rb, mk, x, mult, rr], sort_keys=True).encode()).hexdigest()[:16]
         st = nv.kv.jget(ch) or {}
         if st.get('st') == 'pronto' and time.time() - float(st.get('t') or 0) < 3600 and not d.get('novo'):
             return jsonify({'ok': True, 'st': 'pronto', 'res': st.get('res'), 't': st.get('t')})
@@ -1774,7 +1799,7 @@ def register_nuvem_global(app):
             def prog(m):
                 nv.kv.jset(ch, {'st': 'rodando', 't': time.time(), 'msg': m}, ex=600)
             try:
-                r = laboratorio(rb, mk, x, mult, prog)
+                r = laboratorio(rb, mk, x, mult, prog, rr)
                 nv.kv.jset(ch, {'st': 'pronto', 't': time.time(), 'res': r}, ex=86400)
             except Exception as e:
                 nv.kv.jset(ch, {'st': 'erro', 't': time.time(), 'msg': str(e)[:200]}, ex=600)
