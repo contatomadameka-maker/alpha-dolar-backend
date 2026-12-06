@@ -24,7 +24,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'LINHA-GLOBAL-V1.1'   # V1.1: trava de proporção (alvo ≥ N× o limite) + multiplicador automático (o limite sempre cabe na entrada)
+VERSAO = 'LINHA-GLOBAL-V1.2'   # V1.2: resultados guardados numa lista própria (não somem com os avisos) + a sessão continua até meta/limite/trava ou Nova sessão (não zera na virada do dia) · V1.1: V1.1: trava de proporção (alvo ≥ N× o limite) + multiplicador automático (o limite sempre cabe na entrada)
 MERC = ['frxXAUUSD', 'frxXAGUSD', 'frxXPTUSD', 'frxXPDUSD', 'cryBTCUSD', 'cryETHUSD', 'frxEURUSD']
 NOME = {'frxXAUUSD': 'Ouro', 'frxXAGUSD': 'Prata', 'frxXPTUSD': 'Platina', 'frxXPDUSD': 'Paládio',
         'cryBTCUSD': 'Bitcoin', 'cryETHUSD': 'Ethereum', 'frxEURUSD': 'Euro/Dólar'}
@@ -739,6 +739,7 @@ class NuvemGlobal(object):
         self.lider = False
         self.trab = {}
         self.lock = threading.Lock()
+        self.lk_ops = threading.Lock()
         self.cache = {}
 
     def garante(self):
@@ -798,10 +799,27 @@ class NuvemGlobal(object):
             self.kv.jset(P + 'pede', {m: t for m, t in d.items() if time.time() - float(t) < 120}, ex=300)
 
     def op_log(self, conta, reg):
-        k = P + 'ops:' + conta
-        L = self.kv.jget(k, []) or []
-        L.insert(0, reg)
-        self.kv.jset(k, L[:300], ex=86400 * 30)
+        """V1.2: resultados (com pl) numa lista só deles, que guarda até 1000 por conta por 60 dias; avisos numa lista curta"""
+        res = isinstance(reg, dict) and reg.get('pl') is not None and not reg.get('aviso')
+        k = P + ('opsr:' if res else 'ops:') + conta
+        with self.lk_ops:
+            L = self.kv.jget(k, []) or []
+            L.insert(0, reg)
+            self.kv.jset(k, L[:1000] if res else L[:200], ex=86400 * (60 if res else 30))
+
+    def ops(self, conta, rb=None, nr=300, na=60):
+        R = [o for o in (self.kv.jget(P + 'opsr:' + conta, []) or []) if not rb or o.get('rb') == rb][:nr]
+        A0 = [o for o in (self.kv.jget(P + 'ops:' + conta, []) or []) if not rb or o.get('rb') == rb]
+        ja = set(str(o.get('cid')) for o in R)
+        A = [o for o in A0 if o.get('pl') is None][:na] + [o for o in A0 if o.get('pl') is not None and str(o.get('cid')) not in ja]   # (resultados antigos, de antes da V1.2)
+        return sorted(R + A, key=lambda o: -float(o.get('t') or 0))
+
+    def ignora(self, conta, rb, u, s, txt):
+        """V1.2: o mesmo motivo de sinal ignorado aparece no máximo 1 vez a cada 20 min por mercado"""
+        ig = u.setdefault('ign', {})
+        if time.time() - float(ig.get(s) or 0) > 1200:
+            ig[s] = int(time.time())
+            self.op_log(conta, {'t': int(time.time()), 'rb': rb, 'aviso': txt})
 
     def dia(self, conta, pl):
         k = P + 'dia:' + conta + ':' + datetime.now(BRT).strftime('%Y-%m-%d')
@@ -1150,7 +1168,7 @@ class NuvemGlobal(object):
         alvo, stop = float(q['alvo']), float(q['stop'])
         if (d == 'u' and not (alvo > px * 1.0002 and stop < px)) or (d == 'd' and not (alvo < px * .9998 and stop > px)):
             u['pult'] = [s, q.get('tag'), q.get('tv')]
-            self.op_log(conta, {'t': int(time.time()), 'rb': rb, 'aviso': '%s: o preço já passou do ponto (alvo/limite) — sinal ignorado' % NOME[s]})
+            self.ignora(conta, rb, u, s, '%s: o preço já passou do ponto (alvo/limite) — sinal ignorado' % NOME[s])
             return
         da, ds = abs(alvo - px) / px, abs(stop - px) / px
         L_ = self.mults(c, s)
@@ -1158,7 +1176,7 @@ class NuvemGlobal(object):
         mult, pq = escolhe_mult(da, ds, mq, L_, float(u.get('rr') if u.get('rr') is not None else 1))
         if not mult:
             u['pult'] = [s, q.get('tag'), q.get('tv')]
-            self.op_log(conta, {'t': int(time.time()), 'rb': rb, 'aviso': '⏭ %s: sinal ignorado — %s' % (NOME[s], pq)})
+            self.ignora(conta, rb, u, s, '⏭ %s: sinal ignorado — %s' % (NOME[s], pq))
             return
         st = self.stake(u, g, da, mult)
         tp, sl = r2(st * mult * da), r2(st * mult * ds)
@@ -1607,7 +1625,7 @@ def register_nuvem_global(app):
             return False
         if str(u0.get('parado') or '').split(' · ', 1)[-1].startswith(('META BATIDA', 'PERDA MÁXIMA', 'PAROU', 'SUA SESSÃO', 'TRAVA')):
             return False
-        return datetime.fromtimestamp(float(u0.get('t_sess') or 0), BRT).date() == datetime.now(BRT).date()
+        return True   # V1.2: a sessão só termina na meta, no limite, na trava ou no botão Nova sessão
 
     @app.route('/api/nuvem-global/ligar', methods=['POST'])
     def _glb_ligar():
@@ -1701,6 +1719,7 @@ def register_nuvem_global(app):
         conta, rb = str(d['conta']), robo(d)
         if d.get('hist'):
             nv.kv.jset(P + 'ops:' + conta, [], ex=86400 * 30)
+            nv.kv.jset(P + 'opsr:' + conta, [], ex=86400 * 60)
             return jsonify({'ok': True})
         if not rb:
             return jsonify({'ok': False, 'erro': 'robô desconhecido'}), 400
@@ -1761,8 +1780,8 @@ def register_nuvem_global(app):
                     leit['gat'] = {k: R['gat'].get(k) for k in ('dir', 'alvo', 'stop', 'tag', 'mot')}
             except Exception as e:
                 leit = {'fase': 'erro: %s' % str(e)[:80]}
-        ops = nv.kv.jget(P + 'ops:' + conta, []) or []
-        return jsonify({'ok': True, 'versao': VERSAO, 'robo': rb, 'cfg': publico(u) if u else None, 'robos': rs, 'ops': ops[:int(num(d.get('n'), 80, 1, 300))],
+        ops = nv.ops(conta, rb, 150, 60) if d.get('so') else nv.ops(conta, None, int(num(d.get('n'), 300, 1, 600)), 60)
+        return jsonify({'ok': True, 'versao': VERSAO, 'robo': rb, 'cfg': publico(u) if u else None, 'robos': rs, 'ops': ops,
                         'dias': nv.dias(conta), 'mk': mk, 'g': g, 'cd': cd, 'merc': merc, 'leit': leit, 'motor': ag - mt < 60,
                         'robo_idade': int(ag - float(h)) if h else None, 'saldo': info.get('saldo'), 'agora': ag})
 
