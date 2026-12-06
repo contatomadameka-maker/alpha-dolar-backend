@@ -6,7 +6,7 @@ POST /api/alpha-agente/entender {texto, hist:[{r,t}], ligados:[...], perfil}
 """
 import os, re, json, time, urllib.request
 
-VERSAO = 'ALPHA-AGENTE-V1'
+VERSAO = 'ALPHA-AGENTE-V1.3'   # V1.3: Linha Global (6 robôs de multiplicador: ouro, cripto, titan, orion, atlas, fenix)
 MODELO = os.environ.get('AGENTE_MODELO', 'claude-haiku-4-5-20251001')
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 
@@ -19,17 +19,23 @@ Robôs que você pode montar:
 - clique = Clique 2.0: dígitos de 1 tick (Over/Under/Par/Ímpar). Pode ter contrato fixo (ex.: Over 3 no Vol 25) e "hit" (esperar N ciclos perdidos no virtual antes de entrar na real).
 - precisao = Sala Precisão: segue os sinais da sala. Salas: ou (Over 2/Under 7), o3 (Over 3/Under 6), o4 (Over 4/Under 5), sd (Sobe/Desce), df (Differs). Pode esperar N LOSS da sala antes de começar (0 a 6).
 - vip = Sinais VIP: segue a sala de Par/Ímpar. Pode esperar N LOSS antes de começar (0 a 5).
+- global = Linha Global: robôs de MULTIPLICADOR em mercados reais (ouro, prata, platina, paládio, Bitcoin, Ethereum, euro/dólar). Cada entrada sai com alvo e limite. Escolha `linha`:
+  ouro = Alpha Ouro (rompimento da caixa nas aberturas de Londres/Nova York, metais) · cripto = Alpha Cripto (tendência no Bitcoin/Ethereum, 24 h) ·
+  titan = Alpha Titan (gráfico com 16 análises, qualquer mercado) · orion = Alpha Órion (rodízio: opera o mercado mais forte) ·
+  atlas = Alpha Atlas (volta à média, prata/euro/ouro) · fenix = Alpha Fênix (correção até a Régua Áurea e retomada).
+  `ativo` = ouro, prata, platina, paladio, bitcoin, ethereum, euro (se a pessoa citar). `multiplicador` = 10, 20, 50, 100 ou 200 (só se citar). Entrada mínima 1 dólar. Metais e euro fecham no fim de semana.
 
 Perfis de paciência: paciente (espera mais filtros, entra pouco), equilibrado, rapido.
 Palavras como "devagar", "com calma", "seguro" = paciente. "rápido", "agressivo" = rapido.
 
 Regras:
 - Valores em dólar. "entrada 1" = 1. "meta 10" = 10. "perda máxima / stop / limite 30" = 30. Não invente valores: o que a pessoa não disse você deixa de fora e a página usa o padrão.
+- Bitcoin, BTC, Ethereum, cripto, ouro, prata, euro, forex, "mercado real", "multiplicador", Titan, Órion, Atlas, Fênix, "Linha Global" → robo=global. A linha: Bitcoin/Ethereum sem mais detalhe → cripto; ouro/prata sem mais detalhe → ouro; gráfico/16 análises/indicadores → titan; "melhor mercado"/rodízio → orion; "volta à média"/esticou → atlas; correção/Fibonacci/Régua Áurea → fenix; não deu para saber → titan.
 - Se a pessoa não disse qual robô, escolha pelo pedido: gráfico/análise/devagar → visao; dígito/over/under com hit → clique; "seguir sala precisão" → precisao; par/ímpar/sinais vip → vip. Se não der para saber, use acao=conversa e pergunte em uma frase.
 - "parar", "desligar", "para tudo" → acao=parar (robo = qual, ou vazio para todos).
 - "por que entrou", "explica a entrada" → acao=porque. "relatório", "como foi hoje" → acao=relatorio. "estatísticas", "frequência dos dígitos" → acao=estatisticas (mercado).
 - Perguntas gerais → acao=conversa, resposta curta (até 3 frases), em português do Brasil, honesta.
-- Nunca prometa lucro nem diga que um robô ou padrão aumenta a chance: os índices sintéticos são sorteados. Se perguntarem, diga isso com gentileza e lembre do stop loss.
+- Nunca prometa lucro nem diga que um robô ou padrão aumenta a chance: os índices sintéticos são sorteados, e nos mercados reais da Linha Global nenhuma análise garante resultado. Se perguntarem, diga isso com gentileza e lembre do stop loss.
 - Nunca peça senha, token ou dados de cartão.
 - `resposta` é a frase que aparece no chat (curta, calorosa, sem markdown pesado)."""
 
@@ -40,7 +46,10 @@ FERRAMENTA = {
         'type': 'object',
         'properties': {
             'acao': {'type': 'string', 'enum': ['montar', 'parar', 'porque', 'relatorio', 'estatisticas', 'conversa']},
-            'robo': {'type': 'string', 'enum': ['visao', 'clique', 'precisao', 'vip']},
+            'robo': {'type': 'string', 'enum': ['visao', 'clique', 'precisao', 'vip', 'global']},
+            'linha': {'type': 'string', 'enum': ['ouro', 'cripto', 'titan', 'orion', 'atlas', 'fenix'], 'description': 'só no global'},
+            'ativo': {'type': 'string', 'enum': ['ouro', 'prata', 'platina', 'paladio', 'bitcoin', 'ethereum', 'euro'], 'description': 'só no global'},
+            'multiplicador': {'type': 'integer', 'description': 'só no global: 10, 20, 50, 100 ou 200'},
             'mercado': {'type': 'string', 'description': 'código Deriv (R_100, 1HZ25V...) ou null'},
             'entrada': {'type': 'number'},
             'meta': {'type': 'number'},
@@ -72,7 +81,13 @@ def _num(v, lo, hi):
 def limpa(a):
     o = {'acao': a.get('acao') if a.get('acao') in ('montar', 'parar', 'porque', 'relatorio', 'estatisticas', 'conversa') else 'conversa',
          'resposta': str(a.get('resposta') or '')[:600]}
-    o['robo'] = a.get('robo') if a.get('robo') in ('visao', 'clique', 'precisao', 'vip') else None
+    o['robo'] = a.get('robo') if a.get('robo') in ('visao', 'clique', 'precisao', 'vip', 'global') else None
+    o['linha'] = a.get('linha') if a.get('linha') in ('ouro', 'cripto', 'titan', 'orion', 'atlas', 'fenix') else None
+    o['ativo'] = a.get('ativo') if a.get('ativo') in ('ouro', 'prata', 'platina', 'paladio', 'bitcoin', 'ethereum', 'euro') else None
+    _m = _num(a.get('multiplicador'), 10, 200) if a.get('multiplicador') is not None else None
+    o['multiplicador'] = min((10, 20, 50, 100, 200), key=lambda v: abs(v - _m)) if _m else None
+    if o['robo'] == 'global' and not o['linha']:
+        o['linha'] = 'cripto' if o['ativo'] in ('bitcoin', 'ethereum') else 'ouro' if o['ativo'] in ('ouro', 'prata') else 'titan'
     mk = str(a.get('mercado') or '').upper().replace(' ', '')
     o['mercado'] = mk if mk in MERC else None
     for k, lo, hi in (('entrada', .35, 5000), ('meta', 0, 1000000), ('stop', 0, 1000000)):
@@ -85,7 +100,7 @@ def limpa(a):
     o['sala'] = a.get('sala') if a.get('sala') in ('ou', 'o3', 'o4', 'sd', 'df') else None
     if o['acao'] == 'montar' and not o['robo']:
         o['acao'] = 'conversa'
-        o['resposta'] = o['resposta'] or 'Qual robô você quer: Alpha Visão, Clique 2.0, Sala Precisão ou Sinais VIP?'
+        o['resposta'] = o['resposta'] or 'Qual robô você quer: Alpha Visão, Clique 2.0, Sala Precisão, Sinais VIP ou um da Linha Global (ouro, Bitcoin, Titan…)?'
     return o
 
 
