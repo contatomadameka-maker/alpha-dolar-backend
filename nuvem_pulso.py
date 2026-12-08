@@ -127,6 +127,29 @@ def seguidos_contra(l, sym, ep=0):
 
 
 # ═══ EXTRATO-NUVEM-V1: cada contrato da nuvem entra na tabela operacoes (Extrato e "Ao vivo" do admin) ═══
+
+def _piso_deg(u, s):   # DEGRAU-NUVEM-V1: trava em degraus — a cada +$D de lucro guarda a metade (piso = 50% do último degrau atingido pelo maior lucro)
+    try:
+        D = float(u.get('D') or 0)
+        pico = float((s or {}).get('pico') or 0)
+    except Exception:
+        return 0.0
+    if D <= 0 or pico < D - 1e-9:
+        return 0.0
+    return round(math.floor(pico / D + 1e-9) * D * 0.5 + 1e-9, 2)
+
+
+def _deg_sobe(u, s):   # DEGRAU-NUVEM-V1: depois de cada resultado; devolve o novo piso se subiu de degrau (senão None)
+    if float(u.get('D') or 0) <= 0:
+        return None
+    s['pico'] = max(float(s.get('pico') or 0), float(s.get('pl') or 0))
+    pz = _piso_deg(u, s)
+    if pz > float(s.get('piso') or 0) + 1e-9:
+        s['piso'] = pz
+        return pz
+    return None
+
+
 def _extrato(conta, tipo, cid, sym, stake, pl, ferr, nome_feed, tp):
     def vai():
         try:
@@ -428,6 +451,9 @@ class NuvemPulso(object):
                 self.op_log(conta, {'t': int(time.time()), 'aviso': 'A próxima recuperação passaria do limite de perda: voltou para a entrada inicial.'})
             if max(0.0, -s['pl']) + st > stop + 1e-9:
                 return self.para(conta, 'LIMITE DE PERDA PROTEGIDO: a próxima entrada ($%.2f) passaria do limite de $%.2f · resultado %s' % (st, stop, sinal(s['pl'])))
+        _pz_ = _piso_deg(u, s)   # DEGRAU-NUVEM-V1
+        if _pz_ > 0 and s['pl'] - st < _pz_ - 1e-9:
+            return self.para(conta, '🪜 TRAVA EM DEGRAUS: a entrada de $%.2f poderia descer abaixo dos +$%.2f guardados · resultado %s' % (st, _pz_, sinal(s['pl'])))
         ct, bar, nome = LADOS[lado]
         prm = {'contract_type': ct, 'amount': st, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'duration': 1, 'duration_unit': 't'}
         if bar is not None:
@@ -550,6 +576,11 @@ class NuvemPulso(object):
                             tx = 'CICLO %d PERDIDO · o ciclo %d/%d começa depois de ler o mercado de novo' % (s['gs'] // T, s['gs'] // T + 1, C)
             u['prox'] = time.time() + float(u.get('ri', 5))
             s['pico'] = max(float(s.get('pico', 0)), s['pl'])
+            _pz_ = _deg_sobe(u, s)   # DEGRAU-NUVEM-V1
+            if _pz_:
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '🪜 Degrau: o lucro chegou a +$%.2f · o robô guarda +$%.2f (não faz entrada que possa descer abaixo disso)' % (s['pico'], _pz_)})
+            if not parar and float(s.get('piso') or 0) > 0 and s['pl'] <= float(s['piso']) + 1e-9:
+                parar = '🪜 TRAVA EM DEGRAUS: o lucro voltou até o degrau guardado (+$%.2f)' % float(s['piso'])
             meta, stop = float(u.get('meta') or 0), float(u.get('stop') or 0)
             if not parar:
                 if s['pl'] < meta - 1e-9 and u.get('trail') and not t and s['pico'] >= .6 * meta - 1e-9:
@@ -659,7 +690,7 @@ def register_nuvem_pulso(app):
              'cicFim': 'parar' if cf.get('cicFim') == 'parar' else 'reset', 'ps': int(num(cf.get('ps'), 3, 0, 10)),
              'maxC': int(num(cf.get('maxC'), 60, 1, 5000)), 'maxT': int(num(cf.get('maxT'), 20, 1, 1440)), 'trail': 1 if cf.get('trail') else 0,
              'conf': int(num(cf.get('conf'), 0, 0, 5)), 'lado': cf.get('lado') if cf.get('lado') in lados_ok else '',
-             'pm': u.get('pm') or {}, 'erros': 0, 'prox': 0, 'mixI': 0, 'ult': None, 'saida_ep': 0, 'pausa_ate': 0, 'fase': 'ligando',
+             'pm': u.get('pm') or {}, 'erros': 0, 'prox': 0, 'mixI': 0, 'D': num(cf.get('D'), 0, 0, 100000), 'ult': None, 'saida_ep': 0, 'pausa_ate': 0, 'fase': 'ligando',
              'sessao': {'pl': 0.0, 'c': 0, 'w': 0, 'seqL': 0, 'rec': 0, 'gs': 0, 'pico': 0.0, 'cic_novo': False, 'ini': int(time.time())}}
         if u['E'] > u['stop']:
             return jsonify({'ok': False, 'erro': 'a entrada é maior que o limite de perda'}), 400

@@ -85,6 +85,28 @@ def f2(v):
     return ('−' if v < 0 else '+') + '$%.2f' % abs(v)
 
 
+def _piso_deg(u, s):   # DEGRAU-NUVEM-V1: trava em degraus — a cada +$D de lucro guarda a metade (piso = 50% do último degrau atingido pelo maior lucro)
+    try:
+        D = float(u.get('D') or 0)
+        pico = float((s or {}).get('pico') or 0)
+    except Exception:
+        return 0.0
+    if D <= 0 or pico < D - 1e-9:
+        return 0.0
+    return round(math.floor(pico / D + 1e-9) * D * 0.5 + 1e-9, 2)
+
+
+def _deg_sobe(u, s):   # DEGRAU-NUVEM-V1: depois de cada resultado; devolve o novo piso se subiu de degrau (senão None)
+    if float(u.get('D') or 0) <= 0:
+        return None
+    s['pico'] = max(float(s.get('pico') or 0), float(s.get('pl') or 0))
+    pz = _piso_deg(u, s)
+    if pz > float(s.get('piso') or 0) + 1e-9:
+        s['piso'] = pz
+        return pz
+    return None
+
+
 def _extrato(conta, tipo, cid, sym, stake, pl, tp):
     try:
         from nuvem_clique import _extrato as _ex
@@ -488,6 +510,9 @@ class NuvemClique2(object):
         L = float(u.get('L') or 0)
         if L > 0 and -s['pl'] + st > L + 1e-9:
             return self.para(conta, u, '⛔ a entrada de $%.2f passaria do stop loss de $%.2f (faltam $%.2f) · resultado %s' % (st, L, max(0, L + s['pl']), f2(s['pl'])))
+        _pz_ = _piso_deg(u, s)   # DEGRAU-NUVEM-V1
+        if _pz_ > 0 and s['pl'] - st < _pz_ - 1e-9:
+            return self.para(conta, u, '🪜 TRAVA EM DEGRAUS: a entrada de $%.2f poderia descer abaixo dos +$%.2f guardados · resultado %s' % (st, _pz_, f2(s['pl'])))
         if u.get('saldo') is not None and st > float(u['saldo']) + 1e-9:
             return self.para(conta, u, 'PARADO: saldo insuficiente para a entrada de $%.2f' % st)
         prm = {'contract_type': j['ct'], 'amount': st, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'duration': 1, 'duration_unit': 't'}
@@ -609,6 +634,9 @@ class NuvemClique2(object):
         won, j = pl > 0, ab['j']
         s, g = u.setdefault('sess', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0}), u['G_']
         s['pl'], s['n'] = r2(s['pl'] + pl), s['n'] + 1
+        _pz_ = _deg_sobe(u, s)   # DEGRAU-NUVEM-V1
+        if _pz_:
+            self.op_log(conta, {'t': int(time.time()), 'aviso': '🪜 Degrau: o lucro chegou a +$%.2f · o robô guarda +$%.2f (não faz entrada que possa descer abaixo disso)' % (s['pico'], _pz_)})
         if won:
             s['w'] += 1
         else:
@@ -641,6 +669,9 @@ class NuvemClique2(object):
             return 'parou'
         if not won and u.get('travaOn'):
             self.para(conta, u, '🔒 TRAVA DE LUCRO: o LOSS depois da trava encerrou com %s' % f2(s['pl']))
+            return 'parou'
+        if float(s.get('piso') or 0) > 0 and s['pl'] <= float(s['piso']) + 1e-9:   # DEGRAU-NUVEM-V1
+            self.para(conta, u, '🪜 TRAVA EM DEGRAUS: o lucro voltou até o degrau guardado (+$%.2f) · resultado %s' % (float(s['piso']), f2(s['pl'])))
             return 'parou'
         if won:
             if g['passo']:
@@ -762,7 +793,7 @@ def register_nuvem_clique2(app):
              'met': 'seq' if cf.get('met') == 'seq' else 'trad', 'f': num(cf.get('f'), 0, 0, 5),
              'C': int(num(cf.get('C'), 1, 1, 10)), 'Cp': int(num(cf.get('Cp'), 0, 0, 900)), 'Cf': 'parar' if cf.get('Cf') == 'parar' else 'reset',
              'fu': {k: (cf.get('fu') or {}).get(k, True) is not False for k in FAM0},
-             'pm': nv.cfg(conta).get('pm') or {}, 'sess': {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0}, 'travaOn': False, 'prox': 0, 'erros': 0,
+             'pm': nv.cfg(conta).get('pm') or {}, 'sess': {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0}, 'travaOn': False, 'D': num(cf.get('D'), 0, 0, 100000), 'prox': 0, 'erros': 0,
              'esp': None, 'an_t': 0, 'fase': 'ligando',
              'H': int(num(cf.get('H'), 0, 0, 10)), 'Hm': 'win' if cf.get('Hm') == 'win' else 'loss', 'Hw': 'mao' if cf.get('Hw') == 'mao' else 'gale',
              'vh': None, 'vh_n': 0, 'vh_ok': False, 'vh_real': False, 'saldo': float(info['saldo']) if info.get('saldo') is not None else None}

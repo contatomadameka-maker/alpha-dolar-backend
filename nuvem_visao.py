@@ -59,6 +59,28 @@ def ceil2(v):
     return math.ceil(float(v) * 100 - 1e-6) / 100.0
 
 
+def _piso_deg(u, s):   # DEGRAU-NUVEM-V1: trava em degraus — a cada +$D de lucro guarda a metade (piso = 50% do último degrau atingido pelo maior lucro)
+    try:
+        D = float(u.get('D') or 0)
+        pico = float((s or {}).get('pico') or 0)
+    except Exception:
+        return 0.0
+    if D <= 0 or pico < D - 1e-9:
+        return 0.0
+    return round(math.floor(pico / D + 1e-9) * D * 0.5 + 1e-9, 2)
+
+
+def _deg_sobe(u, s):   # DEGRAU-NUVEM-V1: depois de cada resultado; devolve o novo piso se subiu de degrau (senão None)
+    if float(u.get('D') or 0) <= 0:
+        return None
+    s['pico'] = max(float(s.get('pico') or 0), float(s.get('pl') or 0))
+    pz = _piso_deg(u, s)
+    if pz > float(s.get('piso') or 0) + 1e-9:
+        s['piso'] = pz
+        return pz
+    return None
+
+
 def _extrato(conta, tipo, cid, sym, stake, pl, tp):
     try:
         from nuvem_clique import _extrato as _ex
@@ -1088,6 +1110,10 @@ class NuvemVisao(object):
             s['cl'] += 1
             u['ciclo'], u['prox'] = None, time.time() + 15
             return self.fim_ciclo(conta, u, 'CICLO ENCERRADO pelo teto da recuperação · resultado %s$%.2f' % ('+' if s['pl'] >= 0 else '−', abs(s['pl'])))
+        _pz_ = _piso_deg(u, s)   # DEGRAU-NUVEM-V1
+        if _pz_ > 0 and s['pl'] - st < _pz_ - 1e-9:
+            u['ciclo'] = None
+            return self.para(conta, u, 'TRAVA EM DEGRAUS: a entrada de $%.2f poderia descer abaixo dos +$%.2f guardados · resultado %s$%.2f' % (st, _pz_, '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
         if u.get('saldo') is not None and st > float(u['saldo']) + 1e-9:
             return self.para(conta, u, 'PARADO: saldo insuficiente para a entrada de $%.2f' % st)
         prm = {'contract_type': g['lado'], 'amount': st, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'duration': 5, 'duration_unit': 't'}
@@ -1151,6 +1177,9 @@ class NuvemVisao(object):
         s = u.setdefault('sess', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'cw': 0, 'cl': 0})
         g = u.get('ciclo') or {'nivel': 0, 'perda': 0.0, 'base': self.base(u), 'mk': ab['mk'], 'lado': ab['lado'], 'cic': 1}
         s['pl'], s['n'] = r2(s['pl'] + pl), s['n'] + 1
+        _pz_ = _deg_sobe(u, s)   # DEGRAU-NUVEM-V1
+        if _pz_:
+            self.op_log(conta, {'t': int(time.time()), 'aviso': '🪜 Degrau: o lucro chegou a +$%.2f · o robô guarda +$%.2f (não faz entrada que possa descer abaixo disso)' % (s['pico'], _pz_)})
         self.dia(conta, pl)
         if g.get('V'):   # placar honesto: o indicador acertou se tinha votado no lado que de fato andou
             pc = self.kv.jget(P + 'plac3:' + conta, {}) or {}
@@ -1193,6 +1222,10 @@ class NuvemVisao(object):
         if u.get('travaOn'):
             u['ciclo'] = None
             self.para(conta, u, 'TRAVA DE LUCRO: perdeu depois de passar de %d%% da meta · resultado %s$%.2f' % (int(u.get('trava') or 0), sinal, abs(s['pl'])))
+            return 'parou'
+        if float(s.get('piso') or 0) > 0 and s['pl'] <= float(s['piso']) + 1e-9:   # DEGRAU-NUVEM-V1
+            u['ciclo'] = None
+            self.para(conta, u, 'TRAVA EM DEGRAUS: o lucro voltou até o degrau guardado (+$%.2f) · resultado %s$%.2f' % (float(s['piso']), sinal, abs(s['pl'])))
             return 'parou'
         if (u.get('op') or 'ia') == 'manual':
             u['ciclo'] = None
@@ -1310,7 +1343,7 @@ def register_nuvem_visao(app):
         """a sessão continua entre os cliques, até bater meta/perda, a pessoa zerar ou virar o dia"""
         if not u0 or not u0.get('sess'):
             return False
-        if str(u0.get('parado') or '').startswith(('META BATIDA', 'PERDA MÁXIMA', 'PAROU', 'SUA SESSÃO', 'TRAVA DE LUCRO')):
+        if str(u0.get('parado') or '').startswith(('META BATIDA', 'PERDA MÁXIMA', 'PAROU', 'SUA SESSÃO', 'TRAVA DE LUCRO', 'TRAVA EM DEGRAUS')):
             return False
         return datetime.fromtimestamp(float(u0.get('t_sess') or 0), BRT).date() == datetime.now(BRT).date()
 
@@ -1357,7 +1390,7 @@ def register_nuvem_visao(app):
              'M': num(cf.get('M'), 2.2, 1.01, 10), 'C': int(num(cf.get('C'), 1, 1, 5)), 'cFim': 'parar' if cf.get('cFim') == 'parar' else 'reset',
              'troca': cf.get('troca') == 'troca', 'teto': int(num(cf.get('teto'), 0, 0, 90)), 'cmin': int(num(cf.get('cmin'), 3, 3, 5)), 'pausa': int(num(cf.get('pausa'), 0, 0, 600)),
              'pm': u0.get('pm') or {}, 'banca0': b0,
-             'trava': int(num(cf.get('trava'), 0, 0, 90)), 'travaOn': bool(u0.get('travaOn')) if continua else False,
+             'trava': int(num(cf.get('trava'), 0, 0, 90)), 'D': num(cf.get('D'), 0, 0, 100000), 'travaOn': bool(u0.get('travaOn')) if continua else False,
              'qtd': int(num(cf.get('qtd'), 1, 0, 50)), 'pia': int(num(cf.get('pia'), 60, 0, 900)), 'rw': 0,
              'conf': int(num(cf.get('conf'), 0, 0, 5)),   # NUVEM-VISAO-CONF-V1
              'jeito': 'pad' if cf.get('jeito') == 'pad' else 'conf', 'pads': [q for q in (cf.get('pads') or PADS) if q in PADS] or list(PADS),   # VISAO-PADROES-V1
