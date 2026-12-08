@@ -37,6 +37,7 @@ ROBOS = [
     ('nuvem_precisao', 'Nuvem', 'precisao', 'Alpha Sinais Precisão (robô)', '/sala-precisao.html'),   # PUSH-PRECISAO-V1
     ('nuvem_guardiao', 'NuvemGuardiao', 'guardiao', 'Alpha Guardião', '/bot-guardiao.html'),   # PUSH-GUARDIAO-V1
     ('nuvem_global', 'NuvemGlobal', 'global', 'Alpha Linha Global', '/linha-global.html'),   # PUSH-GLOBAL-V1
+    ('nuvem_prisma', 'NuvemPrisma', 'prisma', 'Alpha Prisma', '/bot-prisma.html'),   # PUSH-PRISMA-V1
 ]
 SALA_URL = '/bot-sinais-vip.html'
 EST = {'env': 0, 'ok': 0, 'erro': 0, 'apagadas': 0, 'ult_erro': '', 'ganchos': []}

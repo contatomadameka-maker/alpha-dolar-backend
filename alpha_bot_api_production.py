@@ -4443,6 +4443,13 @@ try:
 except Exception as _e_glb:
     print('[LinhaGlobal] nao registrou:', _e_glb)
 
+# NUVEM-PRISMA-V1: Alpha Prisma (automatico na nuvem)
+try:
+    from nuvem_prisma import register_nuvem_prisma
+    register_nuvem_prisma(app)
+except Exception as _e_nprz:
+    print('[Nuvem Prisma] nao registrou:', _e_nprz)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
