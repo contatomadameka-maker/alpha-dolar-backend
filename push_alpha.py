@@ -40,6 +40,7 @@ ROBOS = [
     ('nuvem_prisma', 'NuvemPrisma', 'prisma', 'Alpha Prisma', '/bot-prisma.html'),   # PUSH-PRISMA-V1
 ]
 SALA_URL = '/bot-sinais-vip.html'
+ACADEMY_HASH = 'ab64cca42536009e77c94ef47dc009efa1b7db8623a161db1e141b62b1ec7d25'   # ACADEMY-PUSH-V1: codigo da chave da Alpha Academy (a chave fica so no site)
 EST = {'env': 0, 'ok': 0, 'erro': 0, 'apagadas': 0, 'ult_erro': '', 'ganchos': []}
 
 
@@ -653,6 +654,23 @@ def register_push(app):
             return jsonify({'ok': True, 'status': 0, 'atraso': atraso, 'diag': diag})
         st, err = _manda(s, p, 120, 'high')
         return jsonify({'ok': st in (200, 201), 'status': st, 'erro': err, 'diag': diag})
+
+    @app.route('/api/push/academy', methods=['POST'])   # ACADEMY-PUSH-V1: aviso "responderam seu comentário" da Alpha Academy (chave so o site tem)
+    def _push_academy():
+        import hashlib as _h
+        d = request.get_json(silent=True) or {}
+        if not ACADEMY_HASH or _h.sha256(str(d.get('key') or '').encode()).hexdigest() != ACADEMY_HASH:
+            return jsonify({'ok': False}), 403
+        url = str(d.get('url') or '/videos.html')
+        if not url.startswith('/videos'):
+            url = '/videos.html'
+        tit, corpo, n = str(d.get('tit') or 'Alpha Academy')[:90], str(d.get('corpo') or '')[:180], 0
+        for c in [str(x) for x in (d.get('contas') or [])][:10]:
+            try:
+                n += int(avisar_conta(c, 'fim', 'academy', tit, corpo, url, 'academy', chave='acad|%s|%s|%s' % (d.get('cid'), c, len(corpo)), seg=600) or 0)
+            except Exception as e:
+                log('academy:', e)
+        return jsonify({'ok': True, 'enviados': n})
 
     @app.route('/api/admin/push', methods=['GET'])
     def _push_admin():
