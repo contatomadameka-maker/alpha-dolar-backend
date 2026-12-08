@@ -98,6 +98,29 @@ def seguidos_outro(card, sym, ep=0):
 
 
 # ═══ EXTRATO-NUVEM-V1: cada contrato da nuvem entra na tabela operacoes (Extrato e "Ao vivo" do admin) ═══
+
+def _piso_deg(u, s):   # DEGRAU-NUVEM-V1: trava em degraus — a cada +$D de lucro guarda a metade (piso = 50% do último degrau atingido pelo maior lucro)
+    try:
+        D = float(u.get('D') or 0)
+        pico = float((s or {}).get('pico') or 0)
+    except Exception:
+        return 0.0
+    if D <= 0 or pico < D - 1e-9:
+        return 0.0
+    return round(math.floor(pico / D + 1e-9) * D * 0.5 + 1e-9, 2)
+
+
+def _deg_sobe(u, s):   # DEGRAU-NUVEM-V1: depois de cada resultado; devolve o novo piso se subiu de degrau (senão None)
+    if float(u.get('D') or 0) <= 0:
+        return None
+    s['pico'] = max(float(s.get('pico') or 0), float(s.get('pl') or 0))
+    pz = _piso_deg(u, s)
+    if pz > float(s.get('piso') or 0) + 1e-9:
+        s['piso'] = pz
+        return pz
+    return None
+
+
 def _extrato(conta, tipo, cid, sym, stake, pl, ferr, nome_feed, tp):
     def vai():
         try:
@@ -506,6 +529,9 @@ class NuvemClique(object):
             return self.para(conta, 'PARADO: a entrada de $%.2f passa do pagamento máximo da Deriv ($10.000)' % st)
         if L > 0 and -s['pl'] + st > L + 1e-9:
             return self.para(conta, 'STOP: a próxima entrada ($%.2f) passaria do seu stop loss ($%.2f) · resultado %s$%.2f' % (st, L, '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
+        _pz_ = _piso_deg(u, s)   # DEGRAU-NUVEM-V1
+        if _pz_ > 0 and s['pl'] - st < _pz_ - 1e-9:
+            return self.para(conta, '🪜 TRAVA EM DEGRAUS: a entrada de $%.2f poderia descer abaixo dos +$%.2f guardados · resultado %s$%.2f' % (st, _pz_, '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
         ct, bar, dur, _, nome = CART[card]
         prm = {'contract_type': ct, 'amount': st, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'duration': dur, 'duration_unit': 't'}
         if bar is not None:
@@ -586,6 +612,7 @@ class NuvemClique(object):
             s = u.setdefault('sessao', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'seq': 0})
             s['n'] += 1
             s['pl'] = r2(s['pl'] + pl)
+            _pz_ = _deg_sobe(u, s)   # DEGRAU-NUVEM-V1
             g = u.get('ciclo') or {'nivel': 0, 'perda': 0.0, 'base': r2(max(0.35, float(u.get('E', 1)))), 'card': card}
             gales, C = int(u.get('gales', 0)), int(u.get('cic', 1))
             T = gales + 1
@@ -640,6 +667,13 @@ class NuvemClique(object):
             return self.para(conta, 'META BATIDA: +$%.2f em %d entradas' % (s['pl'], s['n']))
         if L > 0 and -s['pl'] >= L - 1e-9:
             return self.para(conta, 'STOP LOSS de $%.2f atingido · resultado −$%.2f' % (L, abs(s['pl'])))
+        if _pz_:
+            self.op_log(conta, {'t': int(time.time()), 'aviso': '🪜 Degrau: o lucro chegou a +$%.2f · o robô guarda +$%.2f (não faz entrada que possa descer abaixo disso)' % (s['pico'], _pz_)})
+        if float(s.get('piso') or 0) > 0 and s['pl'] <= float(s['piso']) + 1e-9:   # DEGRAU-NUVEM-V1
+            u2 = self.cfg(conta)
+            u2['ciclo'] = None
+            self.salva(conta, u2)
+            return self.para(conta, '🪜 TRAVA EM DEGRAUS: o lucro voltou até o degrau guardado (+$%.2f) · resultado %s$%.2f' % (float(s['piso']), '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
         if trava_ok and not ganhou:
             return self.para(conta, 'TRAVA DE LUCRO: perdeu depois de passar de %d%% da meta · resultado %s$%.2f' % (tv, '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
         if para_cic:
@@ -721,7 +755,7 @@ def register_nuvem_clique(app):
              'gales': int(num(cf.get('gales'), 2, 0, 12)), 'cic': int(num(cf.get('cic'), 1, 1, 10)), 'cicP': int(num(cf.get('cicP'), 0, 0, 600)),
              'cicFim': 'parar' if cf.get('cicFim') == 'parar' else 'reset', 'conf': int(num(cf.get('conf'), 0, 0, 6)),
              'HIT': int(num(cf.get('HIT'), 0, 0, 10)), 'HITm': 'win' if cf.get('HITm') == 'win' else 'loss', 'sb': {'v': True, 'k': 0}, 'vab': None, 'vc': None, 'trava': int(num(cf.get('trava'), 0, 0, 90)), 'pausaN': int(num(cf.get('pausaN'), 3, 0, 5)),
-             'pm': u.get('pm') or {}, 'erros': 0, 'prox': 0, 'ciclo': None, 'alvo': None, 'travaOn': False, 'fase': 'ligando',
+             'pm': u.get('pm') or {}, 'erros': 0, 'prox': 0, 'ciclo': None, 'alvo': None, 'travaOn': False, 'fase': 'ligando', 'D': num(cf.get('D'), 0, 0, 100000),
              'sessao': {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'seq': 0, 'ini': int(time.time())}, 'ep0': int(time.time())}
         nv.salva(conta, u)
         nv.liga(conta, True)
