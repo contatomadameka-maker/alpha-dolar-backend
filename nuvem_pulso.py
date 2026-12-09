@@ -17,7 +17,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, digito_saida, log as _log   # noqa
 
-VERSAO = 'NUVEM-PULSO-V1.1'
+VERSAO = 'NUVEM-PULSO-V1.2'   # V1.2: TROCAR MERCADO (após N perdas seguidas / a cada 10 ciclos) também na nuvem
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
                        'wss://api.derivws.com/trading/v1/options/ws/public',
@@ -26,10 +26,12 @@ P = 'nuvem_pls:'
 K_LISTA, K_LIDER, K_MOTOR = P + 'lista', P + 'lider', P + 'motor'
 TICKS = {s: deque(maxlen=200) for s in MERC}   # (epoch, dígito, subiu 0/1/None)
 ULTQ = {}
+PXQ = {s: deque(maxlen=300) for s in MERC}   # V1.2: últimos preços de cada mercado (para achar o mais calmo)
 EST = {'pausa': False, 'ws': '', 'ticks': 0}
 LTK = {}   # NUVEM-VIGIA-V1: hora do último preço de cada mercado; mercado parado -> reconecta
 LADOS = {'EVEN': ('DIGITEVEN', None, 'PAR'), 'ODD': ('DIGITODD', None, 'ÍMPAR'), 'OVER': ('DIGITOVER', '4', 'ACIMA DE 4'),
          'UNDER': ('DIGITUNDER', '5', 'ABAIXO DE 5'), 'RISE': ('CALL', None, 'SOBE'), 'FALL': ('PUT', None, 'DESCE')}
+NOMEP = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)', '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
 OPP = {'EVEN': 'ODD', 'ODD': 'EVEN', 'OVER': 'UNDER', 'UNDER': 'OVER', 'RISE': 'FALL', 'FALL': 'RISE'}
 FAMS = ['pi', 'ou', 'rf']
 
@@ -303,6 +305,7 @@ class NuvemPulso(object):
                     d = int(('%.*f' % (dec, q))[-1])
                     up = None if sym not in ULTQ else (1 if q > ULTQ[sym] else 0)
                     ULTQ[sym] = q
+                    PXQ[sym].append(q)
                     TICKS[sym].append((int(t.get('epoch') or time.time()), d, up))
                     EST['ticks'] += 1
                     LTK[sym] = time.time()
@@ -591,6 +594,18 @@ class NuvemPulso(object):
                     parar = 'LIMITE DE PERDA de $%.2f atingido' % stop
                 elif s['c'] >= int(u.get('maxC', 60)):
                     parar = 'OPERAÇÕES DA SESSÃO COMPLETAS: %d de %d (Máx. ciclos)' % (s['c'], int(u.get('maxC', 60)))
+            tm = int(u.get('tm') or 0)   # V1.2: TROCAR MERCADO (antes da pausa, igual à página)
+            if not parar and tm and ((tm >= 10 and s['c'] > 0 and s['c'] % tm == 0) or (tm < 10 and int(s.get('seqL', 0)) >= tm and int(s['seqL']) % tm == 0)):
+                R = mais_calmo()
+                de = u.get('sym') or 'R_100'
+                por = '%d ciclos' % tm if tm >= 10 else '%d perdas seguidas' % tm
+                if R and R[0][1] != de:
+                    u['sym'] = R[0][1]
+                    u['trocas'] = int(u.get('trocas') or 0) + 1
+                    u['prox'] = max(float(u.get('prox') or 0), time.time() + 3)
+                    self.op_log(conta, {'t': int(time.time()), 'aviso': '🔄 %s: trocou de %s para %s (o mais calmo agora%s)' % (por, NOMEP.get(de, de), NOMEP.get(R[0][1], R[0][1]), ', oscilando %d%% abaixo do normal dele' % round(100 * (1 - R[0][0])) if R[0][0] < 1 else '')})
+                else:
+                    self.op_log(conta, {'t': int(time.time()), 'aviso': '🔄 %s: continua em %s%s' % (por, NOMEP.get(de, de), ' (ainda é o mais calmo)' if R else ' (sem dados dos outros mercados agora)')})
             ps = int(u.get('ps', 3))
             if not parar and ps > 0 and s['seqL'] >= ps:
                 u['pausa_ate'] = time.time() + 60
@@ -605,6 +620,27 @@ class NuvemPulso(object):
         _extrato(conta, u.get('tipo'), cid, sym, ab['st'], pl, 'pulso', 'Alpha Pulso', LADOS[lado][2])
         if parar:
             self.para(conta, parar + ' · resultado ' + sinal(s['pl']))
+
+
+def _osc(px):   # V1.2: oscilação (desvio dos retornos), igual à página
+    r = [(px[i] - px[i - 1]) / px[i - 1] for i in range(1, len(px)) if px[i - 1]]
+    if len(r) < 5:
+        return 0.0
+    m = sum(r) / len(r)
+    return (sum((x - m) ** 2 for x in r) / len(r)) ** 0.5
+
+
+def mais_calmo():   # V1.2: o mercado que está oscilando menos que o normal dele agora (mesmo cálculo do Modo Sprint da página)
+    R = []
+    for s in MERC:
+        px = list(PXQ.get(s) or [])
+        if len(px) < 60 or time.time() - LTK.get(s, 0) > 20:
+            continue
+        o = _osc(px)
+        if o > 0:
+            R.append((_osc(px[-30:]) / o, s))
+    R.sort()
+    return R
 
 
 def sinal(v):
@@ -689,7 +725,7 @@ def register_nuvem_pulso(app):
              'gal': int(num(cf.get('gal'), 3, 1, 8)), 'cic': int(num(cf.get('cic'), 1, 1, 10)), 'cicP': int(num(cf.get('cicP'), 0, 0, 600)),
              'cicFim': 'parar' if cf.get('cicFim') == 'parar' else 'reset', 'ps': int(num(cf.get('ps'), 3, 0, 10)),
              'maxC': int(num(cf.get('maxC'), 60, 1, 5000)), 'maxT': int(num(cf.get('maxT'), 20, 1, 1440)), 'trail': 1 if cf.get('trail') else 0,
-             'conf': int(num(cf.get('conf'), 0, 0, 5)), 'lado': cf.get('lado') if cf.get('lado') in lados_ok else '',
+             'conf': int(num(cf.get('conf'), 0, 0, 5)), 'tm': int(cf.get('tm')) if str(cf.get('tm')) in ('2', '3', '10') else 0, 'trocas': 0, 'lado': cf.get('lado') if cf.get('lado') in lados_ok else '',
              'pm': u.get('pm') or {}, 'erros': 0, 'prox': 0, 'mixI': 0, 'D': num(cf.get('D'), 0, 0, 100000), 'ult': None, 'saida_ep': 0, 'pausa_ate': 0, 'fase': 'ligando',
              'sessao': {'pl': 0.0, 'c': 0, 'w': 0, 'seqL': 0, 'rec': 0, 'gs': 0, 'pico': 0.0, 'cic_novo': False, 'ini': int(time.time())}}
         if u['E'] > u['stop']:
