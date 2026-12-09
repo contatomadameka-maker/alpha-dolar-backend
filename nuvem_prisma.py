@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 
-VERSAO = 'NUVEM-PRISMA-V1'
+VERSAO = 'NUVEM-PRISMA-V1.1'   # V1.1: a tela pode mostrar os cristais/sinais da nuvem (estado com todos=1)
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
         '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
@@ -986,7 +986,19 @@ def register_nuvem_prisma(app):
         mt = float(nv.kv.get(K_MOTOR) or 0)
         h = nv.kv.get(P + 'hb:' + conta)
         prontos = sum(1 for m in MERC if any(p['st'] == 'pronto' for p in PADS[rig][m]))
-        return jsonify({'ok': True, 'versao': VERSAO, 'cfg': publico(u) if u else None,
+        mapa = None
+        if d.get('todos') and rig not in EST['rigs']:
+            EST['rigs'] = EST['rigs'] | set([rig])
+        if d.get('todos'):   # V1.1: todos os padrões da nuvem por mercado, para a tela acender os cristais como a nuvem vê
+            mapa = {}
+            for m in MERC:
+                L = []
+                for p in PADS[rig][m][:60]:
+                    v = DV[rig].get(p['id']) or {}
+                    vn = int(v.get('n') or 0)
+                    L.append([p['c'], p['t'], p['pA'], p['nA'], p['pB'], p['nB'], 1 if p['st'] == 'pronto' else 0, vn, int(v.get('w') or 0)])
+                mapa[m] = L
+        return jsonify({'ok': True, 'versao': VERSAO, 'rig': rig, 'mapa': mapa, 'cfg': publico(u) if u else None,
                         'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:int(num(d.get('n'), 60, 1, 200))],
                         'sinais': sg, 'nsinais': tot, 'prontos': prontos, 'testados': EST['testados'],
                         'mercados': [{'s': m, 'n': NOME[m], 'ticks': len(MK[m]['dg']), 'pads': len(PADS[rig][m])} for m in MERC],
