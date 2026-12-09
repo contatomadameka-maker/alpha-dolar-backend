@@ -17,7 +17,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, digito_saida, log as _log   # noqa
 
-VERSAO = 'NUVEM-PULSO-V1.2'   # V1.2: TROCAR MERCADO (após N perdas seguidas / a cada 10 ciclos) também na nuvem
+VERSAO = 'NUVEM-PULSO-V1.3'   # V1.3: leitura TENDÊNCIA + placar por leitura · V1.2   # V1.2: TROCAR MERCADO (após N perdas seguidas / a cada 10 ciclos) também na nuvem
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
                        'wss://api.derivws.com/trading/v1/options/ws/public',
@@ -72,6 +72,29 @@ def fam_de(l):
     return 'pi' if l in ('EVEN', 'ODD') else 'ou' if l in ('OVER', 'UNDER') else 'rf'
 
 
+def tendencia(fam, sym, L):   # V1.3: leitura TENDÊNCIA (igual à página)
+    if fam == 'rf':   # Sobe/Desce: média dos últimos 10 preços contra a dos últimos 40; de lado (diferença < 1,5 oscilação) = não entra
+        px = list(PXQ.get(sym) or [])[-40:]
+        if len(px) < 40:
+            return None
+        df = [px[i] - px[i - 1] for i in range(1, len(px))]
+        m = sum(df) / len(df)
+        sd = (sum((x - m) ** 2 for x in df) / len(df)) ** 0.5
+        if sd <= 0:
+            return None
+        a10, a40 = sum(px[-10:]) / 10.0, sum(px) / 40.0
+        if abs(a10 - a40) < 1.5 * sd:
+            return None
+        return 'RISE' if a10 > a40 else 'FALL'
+    D = [x[1] for x in L[-30:]]   # dígitos: o lado que mais saiu nos últimos 30 (diferença de 4 ou mais)
+    if len(D) < 30:
+        return None
+    a = sum(1 for d in D if (d % 2 == 0 if fam == 'pi' else d > 4))
+    if abs(a - (30 - a)) < 4:
+        return None
+    return ('EVEN' if fam == 'pi' else 'OVER') if a > 15 else ('ODD' if fam == 'pi' else 'UNDER')
+
+
 def leitura(u, sym):
     """o lado da vez, igual à página (Segue / Inverte / Maioria dos 10 / Alterna) — ou o lado fixo do usuário"""
     if u.get('lado') in LADOS:
@@ -82,6 +105,8 @@ def leitura(u, sym):
     fam = u.get('ct') or 'pi'
     if fam == 'mix':
         fam = FAMS[int(u.get('mixI', 0)) % 3]
+    if u.get('le') == 'tendencia':
+        return tendencia(fam, sym, L)
     e, d, up = L[-1]
     if fam == 'pi':
         t = 'EVEN' if d % 2 == 0 else 'ODD'
@@ -429,6 +454,8 @@ class NuvemPulso(object):
             return self.fase(conta, u, 'próximo ciclo em %d s' % math.ceil(float(u['prox']) - agora))
         lado = leitura(u, sym)
         if not lado:
+            if u.get('le') == 'tendencia':
+                self.fase(conta, u, '📈 tendência: mercado de lado, esperando uma direção clara')
             return
         conf = int(u.get('conf', 0))
         if s.get('cic_novo'):   # ciclo de gale novo: lê o mercado de novo (no mínimo 2 ticks depois da perda) antes de entrar
@@ -543,6 +570,15 @@ class NuvemPulso(object):
             s = u['sessao']
             s['pl'] = r2(s['pl'] + pl)
             s['c'] = int(s.get('c', 0)) + 1
+            try:   # V1.3: placar por leitura (todas as sessões desta conta)
+                _le = 'fixo' if u.get('lado') in LADOS else (u.get('le') or 'segue')
+                _pc = self.kv.jget(P + 'placar:' + conta, {}) or {}
+                _x = _pc.get(_le) or {'n': 0, 'w': 0, 'pl': 0.0}
+                _x['n'] += 1; _x['w'] += 1 if pl > 0 else 0; _x['pl'] = r2(float(_x['pl']) + pl)
+                _pc[_le] = _x
+                self.kv.jset(P + 'placar:' + conta, _pc, ex=86400 * 365)
+            except Exception as _e:
+                log('placar', _e)
             ger = u.get('ger')
             tx = 'GANHO' if t else 'PERDA'
             if t:
@@ -719,7 +755,7 @@ def register_nuvem_pulso(app):
         lados_ok = list(LADOS.keys())
         u = {'conta': conta, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'parado': '', 't_lig': int(time.time()),
              'sym': cf.get('sym') if cf.get('sym') in MERC else 'R_100', 'ct': cf.get('ct') if cf.get('ct') in ('pi', 'ou', 'rf', 'mix') else 'pi',
-             'le': cf.get('le') if cf.get('le') in ('segue', 'inverte', 'maioria', 'alterna') else 'segue', 'ri': num(cf.get('ri'), 5, 1, 120),
+             'le': cf.get('le') if cf.get('le') in ('segue', 'inverte', 'maioria', 'alterna', 'tendencia') else 'segue', 'ri': num(cf.get('ri'), 5, 1, 120),
              'E': num(cf.get('E'), 1, 0.35, 5000), 'meta': num(cf.get('meta'), 5, 0.01, 1000000), 'stop': num(cf.get('stop'), 10, 0.35, 1000000),
              'ger': cf.get('ger') if cf.get('ger') in ('fixa', 'rec1', 'livre', 'mult') else 'fixa', 'mul': num(cf.get('mul'), 2.3, 1.5, 3.5),
              'gal': int(num(cf.get('gal'), 3, 1, 8)), 'cic': int(num(cf.get('cic'), 1, 1, 10)), 'cicP': int(num(cf.get('cicP'), 0, 0, 600)),
@@ -774,7 +810,7 @@ def register_nuvem_pulso(app):
         except Exception:
             pass
         return jsonify({'ok': True, 'versao': VERSAO, 'cfg': publico(u) if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:40],
-                        'motor': (time.time() - mt < 60) if _ti is None else _ti < 25, 'tick_idade': _ti, 'robo_idade': _hb, 'saldo': info.get('saldo')})
+                        'motor': (time.time() - mt < 60) if _ti is None else _ti < 25, 'tick_idade': _ti, 'robo_idade': _hb, 'saldo': info.get('saldo'), 'placar': nv.kv.jget(P + 'placar:' + conta, {}) or {}})
 
     @app.route('/api/admin/nuvem-pulso', methods=['GET'])
     def _npl_admin():
