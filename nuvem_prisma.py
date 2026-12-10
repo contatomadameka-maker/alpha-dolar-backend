@@ -50,6 +50,125 @@ DV = {r: {} for r in RIG}                         # validação ao vivo por rigo
 EST = {'pausa': False, 'ws': '', 'ticks': 0, 'testados': 0, 'rigs': set(['alto']), 'an': 0}
 LK = threading.RLock()
 
+# ---- PZ-EST-V1: estratégias do usuário (gatilho) — mesmas regras da página (js/prisma-estrategias.js) ----
+PEST_TOK = set('PIABSD0123456789')
+
+
+def _pest_cfg(L):
+    out = []
+    for e in (L if isinstance(L, list) else [])[:20]:
+        try:
+            seq = [str(x) for x in (e.get('seq') or [])][:8]
+            ent = str(e.get('ent') or '')
+            if not seq or ent not in TIPOS or any(x not in PEST_TOK for x in seq):
+                continue
+            out.append({'id': (str(e.get('id') or '')[:24] or 'e%d' % len(out)), 'nome': str(e.get('nome') or 'estratégia')[:40], 'seq': seq, 'ent': ent,
+                        'esp': int(max(0, min(20, int(float(e.get('esp') or 0))))), 'mk': e.get('mk') if e.get('mk') in MERC else 'todos'})
+        except Exception:
+            continue
+    return out
+
+
+def _pest_casa(tok, dg, px, i):
+    if i < 0 or i >= len(dg):
+        return False
+    if tok in ('S', 'D'):
+        if i < 1:
+            return False
+        r = px[i] - px[i - 1]
+        return r > 0 if tok == 'S' else r < 0
+    d = dg[i]
+    if tok == 'P':
+        return d % 2 == 0
+    if tok == 'I':
+        return d % 2 == 1
+    if tok == 'A':
+        return d >= 5
+    if tok == 'B':
+        return d <= 4
+    return d == int(tok)
+
+
+def _pest_res(ent, dg, px, j):
+    if ent in ('RISE', 'FALL'):
+        if j + 2 >= len(px):
+            return None
+        r = px[j + 2] - px[j + 1]
+        return r > 0 if ent == 'RISE' else r < 0
+    if j + 1 >= len(dg):
+        return None
+    o = dg[j + 1]
+    return {'EVEN': o % 2 == 0, 'ODD': o % 2 == 1, 'OVER': o > 4, 'UNDER': o < 5}[ent]
+
+
+def _pest_idx(ep, e):
+    for k in range(len(ep) - 1, -1, -1):
+        if ep[k] == e:
+            return k
+        if ep[k] < e:
+            return None
+    return None
+
+
+def _pest_passo(u, novos):
+    """acompanha ao vivo (sem dinheiro) cada estratégia e devolve, por mercado, a que quer entrar agora"""
+    L = u.get('ests') or []
+    if not L:
+        return {}
+    st = u.setdefault('pest', {'w': {}, 'pend': [], 'v': {}})
+    cand = {}
+    for m in novos:
+        with LK:
+            dg, px, ep = list(MK[m]['dg']), list(MK[m]['px']), list(MK[m]['ep'])
+        if len(dg) < 4 or len(dg) != len(px) or len(ep) != len(dg):
+            continue
+        i = len(dg) - 1
+        rest = []
+        for q in st['pend']:
+            if q[1] != m:
+                rest.append(q)
+                continue
+            j = _pest_idx(ep, q[2])
+            if j is None:
+                continue
+            r = _pest_res(q[3], dg, px, j)
+            if r is None:
+                rest.append(q)
+                continue
+            v = st['v'].setdefault(q[0], {'n': 0, 'w': 0, 'sw': 0, 'sl': 0})
+            v['n'] += 1
+            if r:
+                v['w'] += 1
+                v['sw'], v['sl'] = v['sw'] + 1, 0
+            else:
+                v['sl'], v['sw'] = v['sl'] + 1, 0
+        st['pend'] = rest[-300:]
+        for e in L:
+            if e['mk'] != 'todos' and e['mk'] != m:
+                continue
+            ch, dec = e['id'] + '|' + m, False
+            w = st['w'].get(ch)
+            if w:
+                j0 = _pest_idx(ep, w[0])
+                if j0 is None:
+                    st['w'].pop(ch, None)
+                elif i - j0 >= int(w[1]):
+                    st['w'].pop(ch, None)
+                    dec = True
+            elif all(_pest_casa(a, dg, px, i - len(e['seq']) + 1 + k) for k, a in enumerate(e['seq'])):
+                if e['esp'] > 0:
+                    st['w'][ch] = [ep[i], e['esp']]
+                else:
+                    dec = True
+            if not dec:
+                continue
+            st['pend'].append([e['id'], m, ep[i], e['ent']])
+            if m not in cand:
+                v = st['v'].get(e['id']) or {}
+                cand[m] = {'id': 'est:' + e['id'], 's': m, 'mk': NOME[m] + ' · 🎯 ' + e['nome'], 'c': 'EST', 't': e['ent'], 'st': 'pronto',
+                           'v': {'sw': int(v.get('sw') or 0), 'sl': int(v.get('sl') or 0)}}
+    return cand
+
 
 def log(*a):
     _log('[Prisma]', *a)
@@ -596,6 +715,9 @@ class NuvemPrisma(object):
                 mud = True
         if not novos:
             return mud
+        cand = _pest_passo(u, novos)   # PZ-EST-V1
+        if u.get('modo') == 'est':
+            prontos = 99
         if cm.get('on'):
             if agora < float(cm.get('pausaAte') or 0) or prontos < int(cm.get('ac') or 0) or agora - float(u.get('ultOp') or 0) < max(4, int(cm.get('it') or 0)):
                 return mud
@@ -610,7 +732,7 @@ class NuvemPrisma(object):
             if len(dg) < 4 or len(dg) != len(px):
                 continue
             cx = set(ctx(dg, px, len(dg) - 1))
-            for p in PADS[rig][m]:
+            for p in (PADS[rig][m] if u.get('modo') != 'est' else []):   # PZ-EST-V1
                 if p['c'] not in cx or p['st'] != 'pronto' or TIPOS[p['t']][1] not in (u.get('ct') or []):
                     continue
                 v = DV[rig].get(p['id']) or {}
@@ -625,6 +747,14 @@ class NuvemPrisma(object):
                 if not self.confirma(u, p, dg, px, m):
                     continue
                 return self.compra(conta, c, u, p, E)
+            pe = cand.get(m) if u.get('modo') in ('est', 'ambos') else None   # PZ-EST-V1: estratégia do usuário
+            if pe and TIPOS[pe['t']][1] in (u.get('ct') or []):
+                if not int(s.get('seq') or 0) and hit != '0':
+                    ser = int(pe['v'].get('sw' if hit[0] == 'w' else 'sl') or 0)
+                    if ser < int(hit[1:] or 0):
+                        pe = None
+                if pe and self.confirma(u, pe, dg, px, m):
+                    return self.compra(conta, c, u, pe, E)
         return mud
 
     def confirma(self, u, p, dg, px, m):
@@ -935,7 +1065,7 @@ def register_nuvem_prisma(app):
              'mult': num(cf.get('mult'), 2.3, 1.5, 3.5), 'gales': int(num(cf.get('gales'), 2, 1, 6)), 'cic': int(num(cf.get('cic'), 2, 1, 5)),
              'cfim': 'parar' if cf.get('cfim') == 'parar' else 'reset', 'hit': hit, 'ultima': bool(cf.get('ultima')),
              'conf': int(num(cf.get('conf'), 0, 0, 8)), 'pct': num(cf.get('pct'), 0, 0, 100), 'pmax': num(cf.get('pmax'), 0, 0, 100000),
-             'D': num(cf.get('D'), 0, 0, 100000), 'cm': cm, 'sess': zera_sess(), 'prox': 0, 'ultOp': 0, 'erros': 0, 'fase': 'ligando',
+             'D': num(cf.get('D'), 0, 0, 100000), 'modo': cf.get('modo') if cf.get('modo') in ('auto', 'est', 'ambos') else 'auto', 'ests': _pest_cfg(cf.get('ests')), 'cm': cm, 'sess': zera_sess(), 'prox': 0, 'ultOp': 0, 'erros': 0, 'fase': 'ligando',
              'saldo': float(info['saldo']) if info.get('saldo') is not None else None, 'hr': {}, 'pay': nv.cfg(conta).get('pay') or {}}
         nv.salva(conta, u)
         nv.kv.set(P + 'pmot:' + conta, '', ex=60)
