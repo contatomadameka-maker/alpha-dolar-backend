@@ -4457,6 +4457,29 @@ try:
 except Exception as _e_nadg:
     print('[Nuvem AlphaDegrau] nao registrou:', _e_nadg)
 
+# CONTA-TRAVA-V1: nenhum robo da nuvem liga numa conta diferente da que a tela mostra (DEMO x REAL)
+try:
+    @app.before_request
+    def _conta_trava():
+        try:
+            from flask import request as _rq, jsonify as _js
+            if _rq.method != 'POST' or not _rq.path.startswith('/api/nuvem-') or not _rq.path.endswith('/ligar'):
+                return None
+            d = _rq.get_json(silent=True) or {}
+            tt = str(d.get('tipo_tela') or '')
+            c = str(d.get('conta') or '').strip().upper()
+            if tt not in ('demo', 'real') or not c:
+                return None
+            tc = 'demo' if c.startswith(('DOT', 'VRT', 'VR')) else 'real'
+            if tc != tt:
+                print('[Conta trava] bloqueado: tela %s, conta %s (%s)' % (tt, tc, _rq.path))
+                return _js({'ok': False, 'erro': 'A tela esta na conta %s, mas o pedido ia para a conta %s. Nada foi ligado: recarregue a pagina e confira DEMO/REAL.' % (tt.upper(), tc.upper())}), 409
+        except Exception:
+            return None
+        return None
+except Exception as _e_ct:
+    print('[Conta trava] nao registrou:', _e_ct)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
