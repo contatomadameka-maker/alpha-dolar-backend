@@ -25,6 +25,26 @@ WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
 P = 'nuvem_adg:'
 K_LISTA, K_LIDER, K_MOTOR = P + 'lista', P + 'lider', P + 'motor'
 TICKS = {s: deque(maxlen=200) for s in MERC}   # (epoch, dígito, subiu)
+
+
+def _est_cfg(e):   # EST-DIGITOS-V1: estratégia (gatilho) vinda da tela
+    try:
+        if not isinstance(e, dict):
+            return None
+        seq = [str(x) for x in (e.get('seq') or [])][:8]
+        if not seq or any(x not in ('A', 'B', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9') for x in seq):
+            return None
+        return {'nome': str(e.get('nome') or 'estratégia')[:40], 'seq': seq, 'esp': int(max(0, min(20, int(float(e.get('esp') or 0)))))}
+    except Exception:
+        return None
+
+
+def _est_casa(tok, d):
+    return d >= 5 if tok == 'A' else (d <= 4 if tok == 'B' else d == int(tok))
+
+
+def _est_txt(seq):
+    return ' '.join(seq)
 ULTQ = {}
 PXQ = {s: deque(maxlen=300) for s in MERC}
 EST = {'pausa': False, 'ws': '', 'ticks': 0}
@@ -409,8 +429,25 @@ class NuvemAlphaDegrau(object):
         cic = s.get('ciclo')
         n = int(cic['n']) if cic else 0
         cl = glin if n else lin
+        est = u.get('est') if not cic else None   # EST-DIGITOS-V1: o ciclo só começa quando o gatilho sai
+        if est:
+            if int(s.get('estN') or 0) > 0:
+                s['estN'] = int(s['estN']) - 1
+                if s['estN'] > 0:
+                    u['fase'] = '🎯 %s: o gatilho saiu · esperando %d dígito%s' % (est['nome'], s['estN'], '' if s['estN'] == 1 else 's')
+                    return self.salva_s(conta, u)
+            else:
+                sq = est['seq']
+                ult = list(TICKS[sym])[-len(sq):]
+                if len(ult) < len(sq) or not all(_est_casa(a, x[1]) for a, x in zip(sq, ult)):
+                    u['fase'] = '🎯 %s: esperando o gatilho %s · últimos: %s' % (est['nome'], _est_txt(sq), ' '.join(str(x[1]) for x in ult))
+                    return self.salva_s(conta, u)
+                if int(est.get('esp') or 0) > 0:
+                    s['estN'] = int(est['esp'])
+                    u['fase'] = '🎯 %s: o gatilho saiu · esperando %d dígito%s' % (est['nome'], s['estN'], '' if s['estN'] == 1 else 's')
+                    return self.salva_s(conta, u)
         conf = int(u.get('conf') or 0)
-        if conf > 0:
+        if conf > 0 and not est:
             s['cont'] = int(s.get('cont') or 0) + 1 if not ganha(t, cl, d) else 0
             if s['cont'] < conf:
                 u['fase'] = '%sesperando %d dígito%s %s para entrar em %s · %d/%d' % ((self.rot(u, n) + ' · ') if n else '', conf, 's' if conf > 1 else '', perde_fx(t, cl), nome_c(t, cl), s['cont'], conf)
@@ -669,7 +706,7 @@ def register_nuvem_alphadegrau(app):
              'cfim': 'parar' if cf.get('cfim') == 'parar' else 'reset', 'hitn': max(0, min(5, hn)), 'hitm': 'win' if hit[:1] == 'w' else 'loss',
              'tp': num(cf.get('tp'), 0, 0, 1000000), 'sl': num(cf.get('sl'), 0, 0, 1000000), 'conf': int(num(cf.get('conf'), 0, 0, 6)),
              'auto': int(num(cf.get('auto'), 0, 0, 3)), 'pref': 'agitado' if cf.get('pref') == 'agitado' else 'calmo', 'trava': num(cf.get('trava'), 0, 0, 90),
-             'D': num(cf.get('D'), 0, 0, 100000), 'pm': u.get('pm') or {}, 'erros': 0, 'fase': 'ligando',
+             'D': num(cf.get('D'), 0, 0, 100000), 'est': _est_cfg(cf.get('est')), 'pm': u.get('pm') or {}, 'erros': 0, 'fase': 'ligando',
              'sessao': {'pl': 0.0, 'ops': 0, 'w': 0, 'l': 0, 'seqL': 0, 'ciclo': None, 'espera': 1, 'cont': 0, 'hseq': 0, 'vab': None, 'trocar': False,
                         'travaOn': False, 'pico': 0.0, 'piso': 0.0, 'ini': int(time.time())}}
         if not u['tp'] > 0:
@@ -686,6 +723,8 @@ def register_nuvem_alphadegrau(app):
         nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 NUVEM LIGADA na conta %s · %s · entrada %s $%.2f · gale em %s (%d por ciclo × %d ciclo%s) · meta $%.2f · stop $%.2f%s%s' % (
             info['tipo'].upper(), NOMEP.get(u['sym'], u['sym']), nome_c(tipo, lin), u['E'], nome_c(tipo, glin), u['gal'], u['cic'], '' if u['cic'] == 1 else 's', u['tp'], u['sl'],
             (' · HIT %d %s virtual' % (u['hitn'], u['hitm'].upper())) if u['hitn'] else '', (' · degrau +$%s' % ('%g' % u['D'])) if u['D'] else '')})
+        if u.get('est'):
+            nv.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 Estratégia: %s · gatilho %s%s · entrada em %s' % (u['est']['nome'], _est_txt(u['est']['seq']), (' · espera %d' % u['est']['esp']) if u['est']['esp'] else '', nome_c(u['tipo'], u['lin']))})
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-alphadegrau/desligar', methods=['POST'])
