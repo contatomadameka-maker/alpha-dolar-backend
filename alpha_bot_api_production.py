@@ -4450,6 +4450,13 @@ try:
 except Exception as _e_nprz:
     print('[Nuvem Prisma] nao registrou:', _e_nprz)
 
+# NUVEM-ALPHADEGRAU-V1: Alpha Degrau (robo na nuvem)
+try:
+    from nuvem_alphadegrau import register_nuvem_alphadegrau
+    register_nuvem_alphadegrau(app)
+except Exception as _e_nadg:
+    print('[Nuvem AlphaDegrau] nao registrou:', _e_nadg)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
