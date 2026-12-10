@@ -38,6 +38,7 @@ ROBOS = [
     ('nuvem_guardiao', 'NuvemGuardiao', 'guardiao', 'Alpha Guardião', '/bot-guardiao.html'),   # PUSH-GUARDIAO-V1
     ('nuvem_global', 'NuvemGlobal', 'global', 'Alpha Linha Global', '/linha-global.html'),   # PUSH-GLOBAL-V1
     ('nuvem_prisma', 'NuvemPrisma', 'prisma', 'Alpha Prisma', '/bot-prisma.html'),   # PUSH-PRISMA-V1
+    ('nuvem_espectro', 'NuvemEspectro', 'espectro', 'Alpha Espectro', '/bot-espectro.html'),   # PUSH-ESPECTRO-V1
     ('nuvem_alphadegrau', 'NuvemAlphaDegrau', 'alphadegrau', 'Alpha Degrau', '/bot-degrau.html'),   # PUSH-ALPHADEGRAU-V1
 ]
 SALA_URL = '/bot-sinais-vip.html'
