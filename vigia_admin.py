@@ -12,7 +12,8 @@ import threading
 import urllib.request
 
 SITE = os.environ.get('VIGIA_SITE_URL', 'https://alphadolar.online/')
-_ESTADO = {'site_falhas': 0, 'site_fora': False, 'espera': {}, 'avisado': {}}
+_ESTADO = {'site_falhas': 0, 'site_fora': False, 'espera': {}, 'avisado': {}, 'visto': {}, 'ini': time.time()}
+CARENCIA = 15 * 60   # VIGIA-CARENCIA-V1: depois de o servidor reiniciar (deploy) ou de um robo ser (re)ligado, 15 min sem aviso de travado
 
 
 def _demo(did):
@@ -60,11 +61,13 @@ def _checa_robos(avisar, registro):
             if not getattr(bot, 'is_running', False):
                 continue
             vivos.add(chave)
+            visto = _ESTADO['visto'].setdefault(chave, agora)
+            inicio = max(visto, _ESTADO['ini'], float(getattr(bot, '_rt_inicio', 0) or 0))
             did, bt = chave
             conta = 'demo' if _demo(did) else 'REAL'
             if getattr(bot, 'waiting_contract', False):
                 desde = _ESTADO['espera'].setdefault(chave, agora)
-                if agora - desde > 6 * 60:
+                if agora - desde > 6 * 60 and agora - inicio > CARENCIA:
                     linhas.append((chave, '⏳ %s · %s (%s): esperando resultado de contrato há %d min' % (bt, did, conta, (agora - desde) // 60)))
             else:
                 _ESTADO['espera'].pop(chave, None)
@@ -77,6 +80,9 @@ def _checa_robos(avisar, registro):
     for k in list(_ESTADO['espera']):
         if k not in vivos:
             _ESTADO['espera'].pop(k, None)
+    for k in list(_ESTADO['visto']):
+        if k not in vivos:
+            _ESTADO['visto'].pop(k, None)
     novas = [t for k, t in linhas if agora - _ESTADO['avisado'].get(k, 0) > 2 * 3600]
     if novas:
         for k, t in linhas:
