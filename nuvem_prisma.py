@@ -466,6 +466,7 @@ class NuvemPrisma(object):
 
     def trabalha(self, conta):
         c, hb, sb, tf = None, 0, 0, 0
+        tmc = 0   # PRISMA-MINIMO-V1
         u = self.cfg(conta)
         vistos = {}
         while self.ligado(conta) and not EST['pausa'] and self.lider:
@@ -479,6 +480,19 @@ class NuvemPrisma(object):
                     self.kv.set(P + 'zerar:' + conta, '0', ex=60)
                     u['sess'] = zera_sess()
                     mudou = True
+                if time.time() - tmc > 2:   # PRISMA-MINIMO-V1: o minimo ao vivo mudou na tela
+                    tmc = time.time()
+                    mc = self.kv.get(P + 'minac:' + conta)
+                    if mc:
+                        self.kv.set(P + 'minac:' + conta, '', ex=60)
+                        try:
+                            mc = max(50.0, min(80.0, float(mc)))
+                        except Exception:
+                            mc = None
+                        if mc is not None and mc != float(u.get('minAc') or 50):
+                            u['minAc'] = mc
+                            mudou = True
+                            self.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 Acerto mínimo ao vivo agora é %d%%' % int(round(mc))})
                 if time.time() - hb > 5:
                     hb = time.time()
                     self.kv.set(P + 'hb:' + conta, str(int(hb)), ex=600)
@@ -952,6 +966,23 @@ def register_nuvem_prisma(app):
             nv.salva(conta, u)
         nv.op_log(conta, {'t': int(time.time()), 'aviso': mot})
         return jsonify({'ok': True})
+
+    @app.route('/api/nuvem-prisma/minimo', methods=['POST'])
+    def _nprz_minimo():   # PRISMA-MINIMO-V1
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        conta = str(d['conta'])
+        v = num(d.get('minAc'), 50, 50, 80)
+        if nv.ligado(conta):
+            nv.kv.set(P + 'minac:' + conta, str(v), ex=120)
+        else:
+            u = nv.cfg(conta)
+            if u:
+                u['minAc'] = v
+                nv.salva(conta, u)
+        return jsonify({'ok': True, 'minAc': v})
 
     @app.route('/api/nuvem-prisma/zerar', methods=['POST'])
     def _nprz_zerar():
