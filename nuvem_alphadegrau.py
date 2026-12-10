@@ -348,7 +348,7 @@ class NuvemAlphaDegrau(object):
         return max(0.05, min(9.0, 0.92 / chance(t, l) - 1))
 
     def gale(self, u, perda, b):
-        return math.ceil((perda + b * self.paga(u, u['tipo'], int(u['lin']))) / self.paga(u, u['tipo'], int(u['gLin'])) * 100 - 1e-6) / 100.0
+        return max(0.35, math.ceil((perda + b * self.paga(u, u['tipo'], int(u['lin']))) / self.paga(u, u['tipo'], int(u['gLin'])) * 100 - 1e-6) / 100.0)   # DEGRAU-MINIMO-V1: a Deriv nao aceita menos de $0,35
 
     def tot(self, u):
         return (int(u.get('gal', 1)) + 1) * max(1, int(u.get('cic', 1)))
