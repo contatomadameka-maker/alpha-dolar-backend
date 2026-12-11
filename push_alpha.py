@@ -40,6 +40,7 @@ ROBOS = [
     ('nuvem_prisma', 'NuvemPrisma', 'prisma', 'Alpha Prisma', '/bot-prisma.html'),   # PUSH-PRISMA-V1
     ('nuvem_espectro', 'NuvemEspectro', 'espectro', 'Alpha Espectro', '/bot-espectro.html'),   # PUSH-ESPECTRO-V1
     ('nuvem_alphadegrau', 'NuvemAlphaDegrau', 'alphadegrau', 'Alpha Degrau', '/bot-degrau.html'),   # PUSH-ALPHADEGRAU-V1
+    ('nuvem_ponte', 'NuvemPonte', 'ponte', 'Alpha Ponte', '/bot-ponte.html'),   # PUSH-PONTE-V1
 ]
 SALA_URL = '/bot-sinais-vip.html'
 ACADEMY_HASH = 'ab64cca42536009e77c94ef47dc009efa1b7db8623a161db1e141b62b1ec7d25'   # ACADEMY-PUSH-V1: codigo da chave da Alpha Academy (a chave fica so no site)

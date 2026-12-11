@@ -4487,6 +4487,13 @@ try:
 except Exception as _e_nesp:
     print('[Nuvem Espectro] nao registrou:', _e_nesp)
 
+# NUVEM-PONTE-V1: Alpha Ponte (robo na nuvem)
+try:
+    from nuvem_ponte import register_nuvem_ponte
+    register_nuvem_ponte(app)
+except Exception as _e_npnt:
+    print('[Nuvem Ponte] nao registrou:', _e_npnt)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
