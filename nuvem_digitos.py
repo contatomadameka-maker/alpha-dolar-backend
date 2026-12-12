@@ -20,13 +20,15 @@ import os, json, time, math, queue, hashlib, threading, atexit, traceback
 import urllib.request, urllib.error
 from datetime import datetime, timezone, timedelta
 
-VERSAO = 'NUVEM-DIGITOS-V1.13'  # V1.13 NUVEM-DIGITOS-LOSS5-V1: recuperar depois de 1 a 5 LOSS da sala (a recuperacao espera ate 24 h) + pular ate 6 sinais · V1.12  # V1.12 NUVEM-DIGITOS-DEGRAU-V1: trava em degraus (a cada +$D de lucro guarda 50%; não entra se a entrada puder descer abaixo do piso) ·  # V1.11 NUVEM-DIGITOS-CICLOS-V1: ciclos de gale (o ciclo novo continua o gale) + pausa entre ciclos + se perder tudo: volta à entrada ou para ·  # V1.10 NUVEM-PLANO-V1: conta real so com plano ·  # V1.9 NUVEM-GALES-V1: até 20 gales (continua nos próximos sinais), esperar N LOSS da sala, placar da sala ·  # V1.8: hora do tick = a do tick de saída (não a do último preço consultado) · V1.7 V1.7: entrada da nuvem vai pro Robô x Sala pela rota /api/sala-digitos/robo · V1.6 V1.6: diagnóstico vale para todos os processos (fica no Redis) · V1.5 V1.5: grava no Robô x Sala pelo mesmo armazenamento que a sala usa · V1.4 V1.4: dígito = o tick que a sala julgou (o seguinte ao sinal) + entradas da nuvem no Robô x Sala do admin · V1.3 V1.3: dígito de saída certo (texto da Deriv, casas do mercado ou o tick que a sala viu) · V1.2 V1.2: estado traz a situação da sala (ligada/viva) · V1.1  # V1.1: sinal do motor marcado no próprio tick (gunicorn preload) + cada contrato conta 1 vez só
+VERSAO = 'NUVEM-DIGITOS-V1.14'  # V1.14 NUVEM-DIGITOS-SYNC-V1: nao entra com o tick lido atrasado · era 'NUVEM-DIGITOS-V1.13'  # V1.13 NUVEM-DIGITOS-LOSS5-V1: recuperar depois de 1 a 5 LOSS da sala (a recuperacao espera ate 24 h) + pular ate 6 sinais · V1.12  # V1.12 NUVEM-DIGITOS-DEGRAU-V1: trava em degraus (a cada +$D de lucro guarda 50%; não entra se a entrada puder descer abaixo do piso) ·  # V1.11 NUVEM-DIGITOS-CICLOS-V1: ciclos de gale (o ciclo novo continua o gale) + pausa entre ciclos + se perder tudo: volta à entrada ou para ·  # V1.10 NUVEM-PLANO-V1: conta real so com plano ·  # V1.9 NUVEM-GALES-V1: até 20 gales (continua nos próximos sinais), esperar N LOSS da sala, placar da sala ·  # V1.8: hora do tick = a do tick de saída (não a do último preço consultado) · V1.7 V1.7: entrada da nuvem vai pro Robô x Sala pela rota /api/sala-digitos/robo · V1.6 V1.6: diagnóstico vale para todos os processos (fica no Redis) · V1.5 V1.5: grava no Robô x Sala pelo mesmo armazenamento que a sala usa · V1.4 V1.4: dígito = o tick que a sala julgou (o seguinte ao sinal) + entradas da nuvem no Robô x Sala do admin · V1.3 V1.3: dígito de saída certo (texto da Deriv, casas do mercado ou o tick que a sala viu) · V1.2 V1.2: estado traz a situação da sala (ligada/viva) · V1.1  # V1.1: sinal do motor marcado no próprio tick (gunicorn preload) + cada contrato conta 1 vez só
 API = 'https://api.derivws.com/trading/v1/options'
 APP_ID = os.environ.get('DERIV_OAUTH_APP_ID', '34lv1PuWzjElEuwWcDLyr')
 BRT = timezone(timedelta(hours=-3))
 K_LISTA, K_MOTOR = 'nuvem_dig:lista', 'nuvem_dig:motor'
 PIP = {'R_10': 3, 'R_25': 3, 'R_50': 4, 'R_75': 4, 'R_100': 2, '1HZ10V': 2, '1HZ25V': 2, '1HZ50V': 2, '1HZ75V': 2, '1HZ100V': 2}
 DIG_VISTO = {}   # V1.3: sym -> {epoch: dígito} dos últimos ticks que a sala leu
+from collections import deque as _dq_sync
+ATRASO = {'v': _dq_sync(maxlen=400), 'pulos': 0, 'ult_pulo': 0}   # NUVEM-DIGITOS-SYNC-V1: atraso (s) entre o tick da Deriv e a leitura no servidor
 RES_SALA = {}    # V1.4: (k, g) -> (epoch, dígito) do tick que decidiu aquele passo da sala
 BRT = timezone(timedelta(hours=-3))
 
@@ -696,6 +698,25 @@ class Nuvem(object):
         self.ult_sinal = chave
         g, lado, k = int(st.get('passo', 0)), st.get('lado'), st.get('k')
         self.res_pend[sym] = (k, g)
+        try:   # NUVEM-DIGITOS-SYNC-V1: tick lido atrasado = a entrada cairia num tick diferente do da sala (gale fora de hora, entrada dupla)
+            atr = round(agora - int(ep), 2)
+            ATRASO['v'].append(atr)
+            if atr > (0.75 if str(sym).startswith('1HZ') else 1.4):
+                ATRASO['pulos'] += 1
+                ATRASO['ult_pulo'] = int(agora)
+                log('SYNC: %s G%d pulado, tick lido %.2f s atrasado' % (sym, g, atr))
+                for conta in self.lista():
+                    try:
+                        if not self.ligado(conta):
+                            continue
+                        if g and (self.cfg(conta).get('ciclo') or {}).get('k') != k:
+                            continue
+                        self.op_log(conta, {'t': int(agora), 'aviso': '⏱ %s pulado: o servidor leu o tick %.1f s atrasado e a entrada cairia num tick diferente do da sala%s' % ('SG' if not g else 'G%d' % g, atr, ' · a recuperação continua no próximo sinal' if g else '')})
+                    except Exception:
+                        pass
+                return
+        except Exception as _e_sync:
+            log('SYNC', _e_sync)
         for conta in self.lista():
             try:
                 self.entra(conta, sym, lado, g, k)
@@ -1132,7 +1153,10 @@ def register_nuvem_digitos(app):
             u = nv.cfg(conta)
             out.append({'conta': conta[:3] + '…' + conta[-3:], 'tipo': u.get('tipo'), 'ligado': nv.ligado(conta), 'parado': u.get('parado'),
                         'sessao': u.get('sessao'), 'base': u.get('base'), 'gales': u.get('gales')})
-        return jsonify({'ok': True, 'motor': time.time() - float(nv.kv.get(K_MOTOR) or 0) < 60, 'pessoas': out})
+        _v = sorted(ATRASO['v'])   # NUVEM-DIGITOS-SYNC-V1
+        _at = {'n': len(_v), 'media': round(sum(_v) / len(_v), 2) if _v else None, 'p90': _v[int(len(_v) * .9)] if _v else None, 'max': _v[-1] if _v else None,
+               'acima_1s': sum(1 for x in _v if x > 1), 'pulos': ATRASO['pulos'], 'ult_pulo': ATRASO['ult_pulo']}
+        return jsonify({'ok': True, 'motor': time.time() - float(nv.kv.get(K_MOTOR) or 0) < 60, 'pessoas': out, 'atraso_ticks': _at})
 
     log('%s registrada' % VERSAO)
     return nv
