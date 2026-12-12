@@ -4494,6 +4494,40 @@ try:
 except Exception as _e_npnt:
     print('[Nuvem Ponte] nao registrou:', _e_npnt)
 
+# DIAG-MEM-V5: rastreador de memoria (tracemalloc) ligado na hora: mostra QUAL linha do codigo esta acumulando memoria
+_DM5 = {'base': None, 't': 0}
+@app.route('/api/admin/diag-mem5')
+def _diag_mem5():
+    import os, time, tracemalloc, linecache
+    if not os.environ.get('ADMIN_SENHA') or request.args.get('senha') != os.environ.get('ADMIN_SENHA'):
+        return jsonify({'error': 'negado'}), 403
+    acao = request.args.get('acao', 'compara')
+    def rss():
+        try:
+            for l in open('/proc/self/status'):
+                if l.startswith('VmRSS'): return round(int(l.split()[1]) / 1024.0, 1)
+        except Exception: return None
+    if acao == 'liga':
+        if not tracemalloc.is_tracing(): tracemalloc.start(3)
+        _DM5['base'], _DM5['t'], _DM5['rss0'] = tracemalloc.take_snapshot(), time.time(), rss()
+        return jsonify({'ok': True, 'msg': 'rastreador ligado: espere 30-60 min e rode a comparacao', 'rss_mb': rss()})
+    if acao == 'desliga':
+        tracemalloc.stop(); _DM5['base'] = None
+        return jsonify({'ok': True, 'msg': 'rastreador desligado', 'rss_mb': rss()})
+    if not tracemalloc.is_tracing() or _DM5['base'] is None:
+        return jsonify({'ok': False, 'msg': 'rastreador desligado: rode primeiro com acao=liga', 'rss_mb': rss()})
+    flt = [tracemalloc.Filter(False, tracemalloc.__file__), tracemalloc.Filter(False, '<frozen importlib._bootstrap>')]
+    agora = tracemalloc.take_snapshot().filter_traces(flt)
+    dif = agora.compare_to(_DM5['base'].filter_traces(flt), 'traceback')
+    cresce = []
+    for s in dif[:15]:
+        fr = [{'arq': f.filename.split('/src/')[-1][-60:], 'linha': f.lineno, 'cod': (linecache.getline(f.filename, f.lineno) or '').strip()[:110]} for f in s.traceback]
+        cresce.append({'cresceu_mb': round(s.size_diff / 1048576.0, 2), 'total_mb': round(s.size / 1048576.0, 2), 'blocos_a_mais': s.count_diff, 'onde': fr})
+    por_arq = [{'arq': s.traceback[0].filename.split('/src/')[-1][-60:], 'cresceu_mb': round(s.size_diff / 1048576.0, 2)} for s in agora.compare_to(_DM5['base'].filter_traces(flt), 'filename')[:12]]
+    cur, pico = tracemalloc.get_traced_memory()
+    return jsonify({'ok': True, 'minutos': round((time.time() - _DM5['t']) / 60.0, 1), 'rss_mb_inicio': _DM5.get('rss0'), 'rss_mb_agora': rss(),
+                    'rastreado_mb': round(cur / 1048576.0, 1), 'cresce_por_arquivo': por_arq, 'cresce_por_linha': cresce})
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
