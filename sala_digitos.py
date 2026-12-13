@@ -1494,8 +1494,11 @@ def register_sala_digitos(app, get_redis=None, parar_antigo=None):
             else:
                 dif = int(round((ep - sala['ep']) / float(tk)))
                 veredito = 'certo' if dif == 0 else ('atrasado' if dif > 0 else 'adiantado')
+                _dr = r.get('exit_d') if isinstance(r.get('exit_d'), int) else r.get('local_d')   # SALA-COMPARA-V2: a hora pode vir copiada da sala; o digito do contrato e a prova
+                if dif == 0 and isinstance(_dr, int) and isinstance(sala.get('d'), int) and _dr != sala['d']:
+                    veredito, dif = 'atrasado', None
                 comparaveis += 1
-                certos += 1 if dif == 0 else 0
+                certos += 1 if veredito == 'certo' else 0
             out.append(dict(r, sala=sala, veredito=veredito, dif_ticks=dif))
         return jsonify({'ok': True, 'dia': dia, 'itens': out, 'certos': certos, 'comparaveis': comparaveis,
                         'total': len(out), 'lucro': round(sum(x.get('profit') or 0 for x in robo), 2)})
