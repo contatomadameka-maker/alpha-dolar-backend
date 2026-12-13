@@ -4528,6 +4528,13 @@ def _diag_mem5():
     return jsonify({'ok': True, 'minutos': round((time.time() - _DM5['t']) / 60.0, 1), 'rss_mb_inicio': _DM5.get('rss0'), 'rss_mb_agora': rss(),
                     'rastreado_mb': round(cur / 1048576.0, 1), 'cresce_por_arquivo': por_arq, 'cresce_por_linha': cresce})
 
+# SALA-MERCADOS-V1: salas de teste Ouro e Cripto (so admin, placar honesto)
+try:
+    from sala_mercados import register_sala_mercados
+    register_sala_mercados(app)
+except Exception as _e_smk:
+    print('[Sala Mercados] nao registrou:', _e_smk)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
