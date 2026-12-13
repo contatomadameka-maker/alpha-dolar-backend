@@ -1132,8 +1132,9 @@ class Sala(object):
                 self.diag['ligada'] = on
                 if on and self.parar_antigo:
                     self.parar_antigo()
-                dono = on and self.kv.trava(K_LOCK, self.id, 30)
-                if on and not dono:
+                fora = bool(os.environ.get('SALAS_FORA'))   # SERVICO-SALAS-V1: com SALAS_FORA a sala roda no servico separado
+                dono = on and not fora and self.kv.trava(K_LOCK, self.id, 30)
+                if on and not dono and not fora:
                     # SALA-DIGITOS-V3.2: dono da trava sem sinal de vida (snapshot velho ou de outro dono) -> assume
                     atual = self.kv.get(K_LOCK)
                     try:

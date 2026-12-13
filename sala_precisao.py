@@ -623,6 +623,8 @@ class Sala(object):
         return False
 
     def garante(self):
+        if os.environ.get('SALAS_FORA'):   # SERVICO-SALAS-V1: com SALAS_FORA as salas rodam no servico separado
+            return
         if self.pid == os.getpid():
             return
         with self.lock:
