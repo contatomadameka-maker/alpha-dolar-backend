@@ -26,7 +26,7 @@ try:
 except Exception:
     pass
 
-VERSAO = 'SERVICO-SALAS-V1'
+VERSAO = 'SERVICO-SALAS-V1.1'   # V1.1: os ganhos na conta real voltam para o feed publico (tabela feed_ganhos)
 INI = time.time()
 OK = {}
 OBJ = {}
@@ -50,6 +50,43 @@ def reg(nome, fn):
         OK[nome] = 'erro: %s' % str(e)[:160]
         log(nome, 'NAO registrou:', e)
 
+
+# V1.1 FEED-SALAS: os robôs procuram _feed_registrar no app principal; aqui grava direto na mesma tabela do feed (só ganho na conta real)
+_FEED_VISTOS = []
+
+
+def _feed_registrar(deriv_id, nome, bot, mercado, lucro, stake, conta, contract_id=None):
+    try:
+        if conta != 'real':
+            return False
+        lucro, stake = round(float(lucro), 2), round(float(stake or 0), 2)
+        if lucro <= 0 or lucro > 5000:
+            return False
+        if contract_id and str(contract_id) in _FEED_VISTOS:
+            return False
+        if contract_id:
+            _FEED_VISTOS.append(str(contract_id))
+            del _FEED_VISTOS[:-300]
+        row = {'deriv_id': str(deriv_id or '')[:30], 'nome': str(nome or '')[:60], 'bot': str(bot or '')[:40], 'mercado': str(mercado or '')[:40],
+               'lucro': lucro, 'stake': stake, 'conta': 'real', 'contract_id': str(contract_id) if contract_id else None}
+        cli = OBJ.get('supabase')
+        if cli is None:
+            from supabase import create_client
+            k = os.environ.get('SUPABASE_KEY', '')
+            if not k:
+                return False
+            cli = OBJ['supabase'] = create_client(os.environ.get('SUPABASE_URL', 'https://urlthgicnomfbyklesou.supabase.co'), k)
+        cli.table('feed_ganhos').insert(row).execute()
+        return True
+    except Exception as e:
+        log('feed', str(e)[:120])
+        return False
+
+
+try:
+    setattr(sys.modules['__main__'], '_feed_registrar', _feed_registrar)
+except Exception as _e_feed:
+    log('feed: nao consegui ligar', _e_feed)
 
 reg('sala_digitos', lambda: __import__('sala_digitos').register_sala_digitos(app, get_redis=None, parar_antigo=None))
 reg('nuvem_digitos', lambda: __import__('nuvem_digitos').register_nuvem_digitos(app))
