@@ -139,6 +139,12 @@ def register_plano_api(app, supabase_client=None):
         ate = (os.environ.get('ALPHA_PROMO_ATE') or PROMO_ATE_PADRAO).strip().lower()
         if ate in ('', 'off', '0', 'nao', 'no'):
             return ''
+        try:   # PROMO-FIX-V1: aceita 31/12/2026 tambem
+            import re as _re
+            _m = _re.match(r'^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$', ate)
+            if _m: ate = '%s-%02d-%02d' % (_m.group(3), int(_m.group(2)), int(_m.group(1)))
+        except Exception:
+            pass
         try:
             from datetime import timedelta
             hoje = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime('%Y-%m-%d')
@@ -225,6 +231,9 @@ def register_plano_api(app, supabase_client=None):
         d = request.get_json(silent=True) or {}
         ids = _contas_do_token(str(d.get('token', '')).strip())
         if not ids:
+            _pr0 = _promo()   # PROMO-FIX-V1: na promocao libera mesmo se a Deriv nao confirmou o login agora
+            if _pr0:
+                return jsonify({'ok': True, 'plano': 'elite', 'nivel': 3, 'ferramentas': [], 'contas': [], 'motivo': 'promo', 'promo_ate': _pr0, 'niveis': NIVEL_FERRAMENTA})
             return jsonify({'ok': True, 'plano': 'free', 'nivel': 0, 'ferramentas': [], 'contas': [], 'motivo': 'login nao confirmado'})
         _tocar(ids)
         try:
@@ -233,6 +242,11 @@ def register_plano_api(app, supabase_client=None):
             return jsonify({'ok': False, 'erro': str(e)}), 503
         info.update({'ok': True, 'contas': ids, 'niveis': NIVEL_FERRAMENTA})
         return jsonify(info)
+
+    @app.route('/api/plano/promo', methods=['GET'])   # PROMO-FIX-V1: conferencia rapida pelo navegador
+    def plano_promo_ver():
+        from datetime import timedelta
+        return jsonify({'ok': True, 'promo_ativa': bool(_promo()), 'promo_ate': _promo(), 'variavel_ALPHA_PROMO_ATE': os.environ.get('ALPHA_PROMO_ATE', '(nao existe - usando ' + PROMO_ATE_PADRAO + ')'), 'hoje_brasilia': (datetime.now(timezone.utc) - timedelta(hours=3)).strftime('%Y-%m-%d')})
 
     # ===== OPS-API-V1: grava as operacoes de todas as ferramentas (navegador) na tabela operacoes =====
     _BOTS = {'t': 0, 'pct': {}}

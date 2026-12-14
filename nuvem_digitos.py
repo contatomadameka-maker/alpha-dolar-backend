@@ -933,7 +933,7 @@ def nuvem_operacoes_antigas(nv, dias=7):
 def _nivel_plano(tok):
     """NUVEM-PLANO-V1: pergunta ao proprio servidor (/api/plano) o nivel do plano deste login. None = nao deu para confirmar."""
     corpo = json.dumps({'token': tok}).encode()
-    alvos = ['http://127.0.0.1:%s' % os.environ.get('PORT', '10000'), (os.environ.get('RENDER_EXTERNAL_URL', '').strip().rstrip('/') or 'https://alpha-dolar-backend.onrender.com')]
+    alvos = ['http://127.0.0.1:%s' % os.environ.get('PORT', '10000'), (os.environ.get('RENDER_EXTERNAL_URL', '').strip().rstrip('/') or 'https://alpha-dolar-backend.onrender.com'), 'https://alpha-dolar-backend.onrender.com']   # PROMO-FIX-V1: no servidor das salas nao existe /api/plano
     for base in alvos:
         try:
             rq = urllib.request.Request(base + '/api/plano', data=corpo, headers={'Content-Type': 'application/json'}, method='POST')
