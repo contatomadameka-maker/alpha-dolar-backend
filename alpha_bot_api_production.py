@@ -4535,6 +4535,13 @@ try:
 except Exception as _e_smk:
     print('[Sala Mercados] nao registrou:', _e_smk)
 
+# SALA-ACU-V1: Sala do Acumulador (aqui so le o Redis; o motor roda no alpha-salas)
+try:
+    from sala_acumulador import register_sala_acumulador
+    register_sala_acumulador(app)
+except Exception as _e_sacu:
+    print('[Sala Acu] nao registrou:', _e_sacu)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push

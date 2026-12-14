@@ -102,6 +102,7 @@ def _precisao():
 
 
 reg('sala_precisao', _precisao)
+reg('sala_acumulador', lambda: __import__('sala_acumulador').register_sala_acumulador(app))   # SALA-ACU-V1
 reg('push', lambda: __import__('push_alpha').register_push(app))
 
 
