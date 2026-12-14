@@ -4556,6 +4556,13 @@ try:
 except Exception as _e_rank:
     print('[Robos ranking] nao registrou:', _e_rank)
 
+# SALA-TOUCH-V1: Sala do Touch (motor aqui no servidor principal)
+try:
+    from sala_touch import register_sala_touch
+    register_sala_touch(app)
+except Exception as _e_stouch:
+    print('[Sala Touch] nao registrou:', _e_stouch)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
