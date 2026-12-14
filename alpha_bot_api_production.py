@@ -4549,6 +4549,13 @@ try:
 except Exception as _e_spico:
     print('[Sala Pico] nao registrou:', _e_spico)
 
+# ROBOS-RANKING-V1: robos mais usados (pagina Robos de IA)
+try:
+    from robos_ranking import register_robos_ranking
+    register_robos_ranking(app)
+except Exception as _e_rank:
+    print('[Robos ranking] nao registrou:', _e_rank)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
