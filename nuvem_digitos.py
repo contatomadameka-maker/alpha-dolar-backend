@@ -164,7 +164,16 @@ class KV(object):
         self.set(k, json.dumps(v, ensure_ascii=False), ex)
 
 
-def contas_do_token(tok):
+_CT = {'m': {}, 'pausa': 0.0, 'kv': None}   # CONTAS-CACHE-V1
+def _ct_kv():
+    if _CT['kv'] is None:
+        try:
+            _CT['kv'] = KV()
+        except Exception:
+            _CT['kv'] = False
+    return _CT['kv'] or None
+
+def _contas_deriv(tok):
     rq = urllib.request.Request(API + '/accounts', headers={'Authorization': 'Bearer ' + tok, 'Deriv-App-ID': APP_ID, 'User-Agent': 'AlphaDolar-Nuvem'})
     try:
         with urllib.request.urlopen(rq, timeout=12) as r:
@@ -173,6 +182,47 @@ def contas_do_token(tok):
         if e.code in (401, 403):
             raise PermissionError('TOKEN')
         raise
+
+def contas_do_token(tok):
+    """CONTAS-CACHE-V1: 5 min de cache (memoria + Redis); com 429/erro usa a ultima resposta boa (ate 6 h)."""
+    h = hashlib.sha256(str(tok).encode()).hexdigest()[:40]
+    agora = time.time()
+    c = _CT['m'].get(h)
+    kv = _ct_kv()
+    if (not c or agora - c[0] >= 300) and kv:
+        try:
+            v = kv.jget('ct:' + h)
+            if v and (not c or v.get('t', 0) > c[0]):
+                c = (float(v.get('t') or 0), v.get('d') or [])
+                _CT['m'][h] = c
+        except Exception:
+            pass
+    if c and agora - c[0] < 300:
+        return c[1]
+    if agora < _CT['pausa']:
+        if c and agora - c[0] < 6 * 3600:
+            return c[1]
+        raise RuntimeError('HTTP Error 429: a Deriv pediu para esperar alguns segundos')
+    try:
+        d = _contas_deriv(tok)
+    except PermissionError:
+        _CT['m'].pop(h, None)
+        raise
+    except Exception as e:
+        if '429' in str(e):
+            _CT['pausa'] = agora + 45
+        if c and agora - c[0] < 6 * 3600:
+            return c[1]
+        raise
+    if len(_CT['m']) > 5000:
+        _CT['m'].clear()
+    _CT['m'][h] = (agora, d)
+    if kv and d:
+        try:
+            kv.jset('ct:' + h, {'t': agora, 'd': d}, ex=6 * 3600)
+        except Exception:
+            pass
+    return d
 
 
 class Conexao(object):
