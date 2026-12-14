@@ -1241,7 +1241,7 @@ class NuvemVisao(object):
                 fo.append(ab['mk'])
             if len([m for m in u['mks'] if m not in fo]):
                 self.op_log(conta, {'t': int(time.time()), 'aviso': '🔀 Saiu de %s depois do LOSS: a IA analisa os outros mercados para o gale.' % NOME[ab['mk']]})
-        if u.get('gim') and g['nivel'] % T:   # NUVEM-VISAO-V3.1: gale imediato, mesmo mercado e mesma direção (sem analisar de novo)
+        if u.get('gim') and g['nivel'] % T and (not u.get('gimn') or g['nivel'] % T <= int(u.get('gimn') or 0)):   # VISAO-GIMN-V1: so os primeiros N gales sao imediatos; depois a IA analisa de novo   # NUVEM-VISAO-V3.1: gale imediato, mesmo mercado e mesma direção (sem analisar de novo)
             g['esp'] = False
             u['ciclo'] = g
             if u.get('ginv'):   # VISAO-GINV-V1: o gale entra do lado contrário ao que perdeu
@@ -1394,7 +1394,7 @@ def register_nuvem_visao(app):
              'qtd': int(num(cf.get('qtd'), 1, 0, 50)), 'pia': int(num(cf.get('pia'), 60, 0, 900)), 'rw': 0,
              'conf': int(num(cf.get('conf'), 0, 0, 5)),   # NUVEM-VISAO-CONF-V1
              'jeito': 'pad' if cf.get('jeito') == 'pad' else 'conf', 'pads': [q for q in (cf.get('pads') or PADS) if q in PADS] or list(PADS),   # VISAO-PADROES-V1
-             'gim': cf.get('gim') is True, 'ginv': cf.get('gim') is True and cf.get('ginv') is True,   # VISAO-GINV-V1
+             'gim': cf.get('gim') is True, 'gimn': int(num(cf.get('gimn'), 0, 0, 6)) if cf.get('gim') is True else 0, 'ginv': cf.get('gim') is True and cf.get('ginv') is True,   # VISAO-GINV-V1
              'tan': int(num(cf.get('tan'), 0, 0, 30)), 'lg': bool(cf.get('lg')), 'pb': bool(cf.get('pb')),   # NUVEM-VISAO-V3.1
              'hit': int(num(cf.get('hit'), 0, 0, 5)), 'hitm': 'win' if cf.get('hitm') == 'win' else 'loss', 'hseq': 0, 'vab': None,
              'sess': u0['sess'] if continua else {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'cw': 0, 'cl': 0},
