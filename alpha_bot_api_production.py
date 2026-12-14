@@ -4542,6 +4542,13 @@ try:
 except Exception as _e_sacu:
     print('[Sala Acu] nao registrou:', _e_sacu)
 
+# SALA-PICO-V1: Sala do Pico (aqui so le o Redis; o motor roda no alpha-salas)
+try:
+    from sala_pico import register_sala_pico
+    register_sala_pico(app)
+except Exception as _e_spico:
+    print('[Sala Pico] nao registrou:', _e_spico)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
