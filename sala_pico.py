@@ -15,7 +15,7 @@ Rotas: GET /api/sala-pico/agora  ·  GET /api/sala-pico/placar?dias=N
 import os, json, time, threading, uuid, random
 from datetime import datetime, timezone, timedelta
 
-VERSAO = 'SALA-PICO-V1'
+VERSAO = 'SALA-PICO-V1.1'   # V1.1: acha o mercado do tick pela assinatura (a API nova pode mandar o tick sem o nome)
 P = 'sala_pico:'
 BRT = timezone(timedelta(hours=-3))
 NOMES = {'1HZ10V': 'Volatility 10 (1s)', '1HZ25V': 'Volatility 25 (1s)', '1HZ50V': 'Volatility 50 (1s)', '1HZ75V': 'Volatility 75 (1s)',
@@ -30,7 +30,7 @@ TICKS = [t for t in (int(x) for x in (os.environ.get('SALA_PICO_TICKS', '1,5') o
 WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
                        'wss://api.derivws.com/trading/v1/options/ws/public',
                        'wss://ws.derivws.com/websockets/v3?app_id=1089'] if u]
-EST = {'ws': None, 'ticks': 0, 'ult_tick': 0, 'erro': '', 'pid': os.getpid(), 'lider': False, 'pm_fonte': 'estimado'}
+EST = {'ws': None, 'ticks': 0, 'brutos': 0, 'sem_mk': 0, 'amostra': None, 'ult_tick': 0, 'erro': '', 'pid': os.getpid(), 'lider': False, 'pm_fonte': 'estimado'}
 
 
 def log(*a):
@@ -303,7 +303,8 @@ class Sala(object):
         if ws is None:
             raise Exception('não conectou: %s' % ult)
         self.ws = ws
-        rid, pend, key = [100], {}, ['underlying_symbol']
+        rid, pend, key, subs = [100], {}, ['underlying_symbol'], {}
+        EST['ult_tick'] = time.time()   # V1.1: 30 s de folga para os primeiros ticks
 
         def manda(o, tag):
             rid[0] += 1
@@ -336,11 +337,23 @@ class Sala(object):
                     if time.time() - (EST['ult_tick'] or 0) > 30:
                         raise Exception('sem ticks há 30 s')
                     continue
+                sid = (m.get('subscription') or {}).get('id')
+                if m.get('msg_type') == 'tick' and m.get('req_id') in pend and pend[m['req_id']][0][0] == 'sub':
+                    if sid:
+                        subs[sid] = pend[m['req_id']][0][1]
+                    pend.pop(m['req_id'], None)
                 tg = pend.pop(m.get('req_id'), None) if m.get('msg_type') != 'tick' else None
                 if m.get('msg_type') == 'tick' and m.get('tick'):
                     t = m['tick']
+                    EST['brutos'] += 1
+                    if EST['amostra'] is None:
+                        EST['amostra'] = sorted(list(t.keys()))[:12]
+                    mk = t.get('symbol') or t.get('underlying_symbol') or (m.get('echo_req') or {}).get('ticks') or subs.get(sid)
+                    if mk not in self.px:
+                        EST['sem_mk'] += 1
+                        continue
                     try:
-                        self.on_tick(t.get('symbol') or t.get('underlying_symbol'), float(t.get('quote')), int(t.get('epoch') or time.time()))
+                        self.on_tick(mk, float(t.get('quote')), int(t.get('epoch') or time.time()))
                     except Exception:
                         pass
                 elif tg and m.get('error'):
