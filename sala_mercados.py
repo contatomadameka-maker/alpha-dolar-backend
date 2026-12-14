@@ -13,7 +13,7 @@ Rota: GET /api/admin/sala-mercados/status?dias=N (X-Admin-Token)
 import os, json, time, math, threading, uuid
 from datetime import datetime, timezone, timedelta
 
-VERSAO = 'SALA-MERCADOS-V1'
+VERSAO = 'SALA-MERCADOS-V2'
 P = 'sala_mk:'
 BRT = timezone(timedelta(hours=-3))
 WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
@@ -172,15 +172,34 @@ def decide(est, c5, agora_min):
 
 
 # ---------------- Deriv ----------------
+_WSC = {'ws': None}   # SALA-MERCADOS-WS-V2: uma conexao so, reaproveitada a cada minuto
+def _fecha_ws():
+    w = _WSC.get('ws'); _WSC['ws'] = None
+    try:
+        if w is not None: w.close()
+    except Exception:
+        pass
+
 def _ws():
     import websocket
-    ult = None
-    for url in WS_URLS:
+    w = _WSC.get('ws')
+    if w is not None:
         try:
-            return websocket.create_connection(url, timeout=20, origin='https://alphadolar.online', header=['User-Agent: Mozilla/5.0 (AlphaSalaMercados)'])
-        except Exception as e:
-            ult = e
-    raise Exception('não conectou na Deriv: %s' % ult)
+            w.ping()
+            return w
+        except Exception:
+            _fecha_ws()
+    ult = None
+    for tent in range(3):
+        for url in WS_URLS:
+            try:
+                w = websocket.create_connection(url, timeout=20, origin='https://alphadolar.online', header=['User-Agent: Mozilla/5.0 (AlphaSalaMercados)'])
+                _WSC['ws'] = w
+                return w
+            except Exception as e:
+                ult = e
+        time.sleep(3 + 5 * tent)
+    raise Exception('não conectou na Deriv: %s' % str(ult)[:120])
 
 
 def _pede(ws, o, rid):
@@ -191,6 +210,7 @@ def _pede(ws, o, rid):
         m = json.loads(ws.recv())
         if m.get('req_id') == rid:
             return m
+    _fecha_ws()   # SALA-MERCADOS-WS-V2: resposta atrasada nao pode cair na pergunta seguinte
     return {'error': {'message': 'sem resposta'}}
 
 
@@ -302,11 +322,9 @@ class Motor(object):
             self.kv.jset(P + 'abertos', ab, ex=86400 * 3)
             self.kv.set(P + 'hb', str(int(time.time())), ex=600)
             EST['erro'] = ''
-        finally:
-            try:
-                ws.close()
-            except Exception:
-                pass
+        except Exception:
+            _fecha_ws()   # SALA-MERCADOS-WS-V2: conexao com problema e descartada; a proxima volta abre outra
+            raise
 
     def resolve(self, x, c1):
         M = MERC[x['s']]
