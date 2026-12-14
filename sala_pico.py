@@ -15,7 +15,7 @@ Rotas: GET /api/sala-pico/agora  ·  GET /api/sala-pico/placar?dias=N
 import os, json, time, threading, uuid, random
 from datetime import datetime, timezone, timedelta
 
-VERSAO = 'SALA-PICO-V1.1'   # V1.1: acha o mercado do tick pela assinatura (a API nova pode mandar o tick sem o nome)
+VERSAO = 'SALA-PICO-V1.2'   # V1.2: assina um mercado de cada vez e guarda o erro · V1.1: acha o mercado do tick pela assinatura (a API nova pode mandar o tick sem o nome)
 P = 'sala_pico:'
 BRT = timezone(timedelta(hours=-3))
 NOMES = {'1HZ10V': 'Volatility 10 (1s)', '1HZ25V': 'Volatility 25 (1s)', '1HZ50V': 'Volatility 50 (1s)', '1HZ75V': 'Volatility 75 (1s)',
@@ -290,7 +290,40 @@ class Sala(object):
             self.sinal = None
             time.sleep(3)
 
-    def roda(self):
+    def tick_bruto(self, m, subs):
+        t = m.get('tick') or {}
+        EST['brutos'] += 1
+        if EST['amostra'] is None:
+            EST['amostra'] = sorted(list(t.keys()))[:12]
+        sid = (m.get('subscription') or {}).get('id')
+        mk = t.get('symbol') or t.get('underlying_symbol') or (m.get('echo_req') or {}).get('ticks') or subs.get(sid)
+        if mk not in self.px:
+            EST['sem_mk'] += 1
+            return
+        try:
+            self.on_tick(mk, float(t.get('quote')), int(t.get('epoch') or time.time()))
+        except Exception:
+            pass
+
+    def pede(self, ws, o, subs, seg=6):
+        """manda um pedido e espera a resposta dele (os ticks que chegarem no meio são processados)"""
+        self.rid += 1
+        r0 = self.rid
+        o = dict(o, req_id=r0)
+        ws.send(json.dumps(o))
+        fim = time.time() + seg
+        while time.time() < fim:
+            try:
+                m = json.loads(ws.recv())
+            except Exception:
+                continue
+            if m.get('req_id') == r0:
+                return m
+            if m.get('msg_type') == 'tick' and m.get('tick'):
+                self.tick_bruto(m, subs)
+        return None
+
+    def roda(self):   # V1.2: assina um mercado de cada vez, esperando a resposta (igual à Sala do Acumulador), e guarda o erro da Deriv
         import websocket
         ws, ult = None, None
         for url in WS_URLS:
@@ -303,19 +336,53 @@ class Sala(object):
         if ws is None:
             raise Exception('não conectou: %s' % ult)
         self.ws = ws
-        rid, pend, key, subs = [100], {}, ['underlying_symbol'], {}
-        EST['ult_tick'] = time.time()   # V1.1: 30 s de folga para os primeiros ticks
-
-        def manda(o, tag):
-            rid[0] += 1
-            o['req_id'] = rid[0]
-            pend[rid[0]] = (tag, dict(o))
-            ws.send(json.dumps(o))
-
+        self.rid = getattr(self, 'rid', 100)
+        subs, key = {}, ['underlying_symbol']
+        EST['ult_tick'] = time.time()
+        EST['subs'] = {}
         try:
+            ws.settimeout(3)
             for mk in MKS:
-                manda({'ticks_history': mk, 'end': 'latest', 'count': JAN, 'style': 'ticks'}, ('hist', mk))
-                manda({'ticks': mk, 'subscribe': 1, key[0]: mk}, ('sub', mk))
+                res = None
+                for k in (key[0], 'symbol' if key[0] == 'underlying_symbol' else 'underlying_symbol', None):
+                    o = {'ticks': mk, 'subscribe': 1}
+                    if k:
+                        o[k] = mk
+                    m = self.pede(ws, o, subs)
+                    if m is None:
+                        res = 'sem resposta'
+                        continue
+                    if m.get('error'):
+                        res = 'erro: ' + str((m.get('error') or {}).get('code', '')) + ' ' + str((m.get('error') or {}).get('message', ''))[:90]
+                        if 'already' in res.lower():
+                            res = 'ok'
+                            break
+                        continue
+                    sid = (m.get('subscription') or {}).get('id')
+                    if sid:
+                        subs[sid] = mk
+                    if m.get('tick'):
+                        self.tick_bruto(m, subs)
+                    res = 'ok' + ('' if k else ' (só ticks)') + (' · ' + k if k else '')
+                    if k:
+                        key[0] = k
+                    break
+                EST['subs'][mk] = res
+                time.sleep(0.25)
+            for mk in MKS:
+                if len(self.px[mk]) >= JAN:
+                    continue
+                for k in (key[0], None):
+                    o = {'ticks_history': mk, 'end': 'latest', 'count': JAN, 'style': 'ticks'}
+                    if k:
+                        o[k] = mk
+                    m = self.pede(ws, o, subs, 10)
+                    pr = ((m or {}).get('history') or {}).get('prices') or []
+                    if pr:
+                        self.px[mk] = [float(x) for x in pr] + self.px[mk]
+                        break
+                time.sleep(0.25)
+            log('assinaturas', EST['subs'])
             ws.settimeout(5)
             ult_lid, ult_pm = time.time(), 0
             while True:
@@ -329,60 +396,30 @@ class Sala(object):
                     mk = (self.esc or {}).get('mk') or MKS[0]
                     for lado in ('max', 'min'):
                         for t in range(1, 6):
-                            manda({'proposal': 1, 'contract_type': 'TICKHIGH' if lado == 'max' else 'TICKLOW', 'amount': 10, 'basis': 'stake', 'currency': 'USD',
-                                   'duration': 5, 'duration_unit': 't', 'selected_tick': t, key[0]: mk}, ('pm', '%s%d' % (lado, t)))
+                            o = {'proposal': 1, 'contract_type': 'TICKHIGH' if lado == 'max' else 'TICKLOW', 'amount': 10, 'basis': 'stake', 'currency': 'USD',
+                                 'duration': 5, 'duration_unit': 't', 'selected_tick': t, key[0]: mk}
+                            m = self.pede(ws, o, subs, 6)
+                            if m and m.get('proposal'):
+                                try:
+                                    a, b = float(m['proposal']['ask_price']), float(m['proposal']['payout'])
+                                    if a > 0:
+                                        self.pm['%s%d' % (lado, t)] = round(b / a - 1, 4)
+                                        EST['pm_fonte'] = 'deriv'
+                                except Exception:
+                                    pass
+                                if m.get('subscription'):
+                                    try:
+                                        ws.send(json.dumps({'forget': m['subscription']['id']}))
+                                    except Exception:
+                                        pass
                 try:
                     m = json.loads(ws.recv())
                 except Exception:
                     if time.time() - (EST['ult_tick'] or 0) > 30:
-                        raise Exception('sem ticks há 30 s')
+                        raise Exception('sem ticks há 30 s · ' + json.dumps(EST.get('subs'))[:300])
                     continue
-                sid = (m.get('subscription') or {}).get('id')
-                if m.get('msg_type') == 'tick' and m.get('req_id') in pend and pend[m['req_id']][0][0] == 'sub':
-                    if sid:
-                        subs[sid] = pend[m['req_id']][0][1]
-                    pend.pop(m['req_id'], None)
-                tg = pend.pop(m.get('req_id'), None) if m.get('msg_type') != 'tick' else None
                 if m.get('msg_type') == 'tick' and m.get('tick'):
-                    t = m['tick']
-                    EST['brutos'] += 1
-                    if EST['amostra'] is None:
-                        EST['amostra'] = sorted(list(t.keys()))[:12]
-                    mk = t.get('symbol') or t.get('underlying_symbol') or (m.get('echo_req') or {}).get('ticks') or subs.get(sid)
-                    if mk not in self.px:
-                        EST['sem_mk'] += 1
-                        continue
-                    try:
-                        self.on_tick(mk, float(t.get('quote')), int(t.get('epoch') or time.time()))
-                    except Exception:
-                        pass
-                elif tg and m.get('error'):
-                    o = tg[1]
-                    if 'underlying_symbol' in o and tg[0][0] in ('sub', 'pm', 'hist'):
-                        v = o.pop('underlying_symbol')
-                        o['symbol'] = v
-                        o.pop('req_id', None)
-                        if tg[0][0] != 'hist':
-                            key[0] = 'symbol'
-                        manda(o, tg[0])
-                elif tg and tg[0][0] == 'hist':
-                    pr = ((m.get('history') or {}).get('prices')) or []
-                    mk = tg[0][1]
-                    if pr and len(self.px[mk]) < len(pr):
-                        self.px[mk] = [float(x) for x in pr] + self.px[mk]
-                elif tg and tg[0][0] == 'pm' and m.get('proposal'):
-                    try:
-                        a, b = float(m['proposal']['ask_price']), float(m['proposal']['payout'])
-                        if a > 0:
-                            self.pm[tg[0][1]] = round(b / a - 1, 4)
-                            EST['pm_fonte'] = 'deriv'
-                    except Exception:
-                        pass
-                    if m.get('subscription'):
-                        try:
-                            ws.send(json.dumps({'forget': m['subscription']['id']}))
-                        except Exception:
-                            pass
+                    self.tick_bruto(m, subs)
         finally:
             try:
                 ws.close()
