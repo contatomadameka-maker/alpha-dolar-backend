@@ -349,10 +349,15 @@ def placar(L):
             'sem_gale': {'n': len(sg), 'w': sum(1 for x in sg if x.get('win')), 'R': sem}}
 
 
+def _motor_aqui(var):   # SALAS-TESTE-PRINCIPAL-V1: onde o motor roda (padrao: servidor principal)
+    onde = (os.environ.get(var) or 'principal').strip().lower()
+    fora = bool(os.environ.get('SALAS_FORA'))   # SALAS_FORA=1 = servidor principal
+    return fora if onde == 'principal' else not fora
+
 def register_sala_acumulador(app):
     from flask import request, jsonify
     sala = Sala()
-    if not os.environ.get('SALAS_FORA'):
+    if _motor_aqui('SALA_ACU_ONDE'):
         sala.garante()
 
     @app.route('/api/sala-acu/agora', methods=['GET'])
@@ -381,5 +386,5 @@ def register_sala_acumulador(app):
             out.append(dict(placar(sala.kv.jget(P + 'dia:' + d, []) or []), dia=d))
         return jsonify({'ok': True, 'dias': out, 'ganho': round(ganho(), 4), 'precisa': round(precisa(), 4), 'gm': GMAX, 'stakes': stakes(), 'motor': EST})
 
-    log('%s registrada (motor %s)' % (VERSAO, 'ligado' if not os.environ.get('SALAS_FORA') else 'fora'))
+    log('%s registrada (motor %s)' % (VERSAO, 'ligado' if _motor_aqui('SALA_ACU_ONDE') else 'fora'))
     return sala
