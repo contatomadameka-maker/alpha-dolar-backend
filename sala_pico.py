@@ -15,7 +15,7 @@ Rotas: GET /api/sala-pico/agora  ·  GET /api/sala-pico/placar?dias=N
 import os, json, time, threading, uuid, random
 from datetime import datetime, timezone, timedelta
 
-VERSAO = 'SALA-PICO-V1.2'   # V1.2: assina um mercado de cada vez e guarda o erro · V1.1: acha o mercado do tick pela assinatura (a API nova pode mandar o tick sem o nome)
+VERSAO = 'SALA-PICO-V1.3'   # V1.3: laboratório de filtros (sem dinheiro) · V1.2: assina um mercado de cada vez e guarda o erro · V1.1: acha o mercado do tick pela assinatura (a API nova pode mandar o tick sem o nome)
 P = 'sala_pico:'
 BRT = timezone(timedelta(hours=-3))
 NOMES = {'1HZ10V': 'Volatility 10 (1s)', '1HZ25V': 'Volatility 25 (1s)', '1HZ50V': 'Volatility 50 (1s)', '1HZ75V': 'Volatility 75 (1s)',
@@ -58,6 +58,13 @@ PROB = _prob()
 
 def pm_padrao(t):
     return max(0.2, 0.95 / PROB[t - 1] - 1)
+
+
+# ---------- LABORATÓRIO (V1.3): filtros testados sem dinheiro nos ticks reais dos 10 mercados ----------
+LAB_F = [('base', 'Sem filtro (controle)'), ('sobe2', 'Depois de 2 ticks subindo'), ('sobe3', 'Depois de 3 ticks subindo'),
+         ('desce2', 'Depois de 2 ticks descendo'), ('desce3', 'Depois de 3 ticks descendo'), ('grande', 'Depois de um tick grande (2× a média)'),
+         ('calmo', 'Mercado calmo (últimos 10 ticks pequenos)'), ('agitado', 'Mercado agitado (últimos 10 ticks grandes)'), ('repete', 'Pico repetido nas 2 últimas rodadas')]
+LAB_O = [('max', 1), ('max', 5), ('min', 1), ('min', 5)]
 
 
 def ext(w, lado):
@@ -163,9 +170,58 @@ class Sala(object):
         self.th = None
         self.ws = None
         self.n_pub = 0
+        self.lab_ab = {}       # (filtro, lado, t, mk) -> ticks depois da entrada virtual
+        self.lab_cnt = None
+        self.lab_dia = None
+        self.lab_t = 0
 
     def pmv(self, lado, t):
         return self.pm.get('%s%d' % (lado, t)) or pm_padrao(t)
+
+    # ---------- laboratório ----------
+    def lab(self, mk, L):
+        dia = hoje()
+        if self.lab_dia != dia:
+            if self.lab_cnt is not None and self.lab_dia:
+                self.kv.jset(P + 'lab:dia:' + self.lab_dia, self.lab_cnt, ex=86400 * 45)
+            self.lab_dia = dia
+            self.lab_cnt = self.kv.jget(P + 'lab:dia:' + dia, {}) or {}
+        q = L[-1]
+        for k in [k for k in self.lab_ab if k[3] == mk]:
+            tk = self.lab_ab[k]
+            tk.append(q)
+            if len(tk) >= 5:
+                f, lado, t = k[0], k[1], k[2]
+                c = self.lab_cnt.setdefault('%s|%s|%d' % (f, lado, t), [0, 0])
+                c[0] += 1
+                if ext(tk[:5], lado) + 1 == t:
+                    c[1] += 1
+                del self.lab_ab[k]
+        n = len(L)
+        if n < 110:
+            return
+        d = [abs(L[i] - L[i - 1]) for i in range(n - 100, n)]
+        m100 = sum(d) / 100.0 or 1e-12
+        m30 = sum(d[-30:-1]) / 29.0 or 1e-12
+        m10 = sum(d[-10:]) / 10.0
+        up = [L[-i] > L[-i - 1] for i in (1, 2, 3)]
+        dn = [L[-i] < L[-i - 1] for i in (1, 2, 3)]
+        g = {'base': True, 'sobe2': up[0] and up[1], 'sobe3': all(up), 'desce2': dn[0] and dn[1], 'desce3': all(dn),
+             'grande': d[-1] >= 2 * m30, 'calmo': m10 < 0.7 * m100, 'agitado': m10 > 1.3 * m100}
+        for f, _ in LAB_F:
+            for lado, t in LAB_O:
+                k = (f, lado, t, mk)
+                if k in self.lab_ab:
+                    continue
+                ok = g.get(f)
+                if f == 'repete':
+                    ok = ext(L[-5:], lado) == t - 1 and ext(L[-10:-5], lado) == t - 1
+                if ok:
+                    self.lab_ab[k] = []
+        if time.time() - self.lab_t > 30:
+            self.lab_t = time.time()
+            self.lab_cnt['_pm'] = {'%s%d' % (lado, t): round(self.pmv(lado, t), 4) for lado, t in LAB_O}
+            self.kv.jset(P + 'lab:dia:' + dia, self.lab_cnt, ex=86400 * 45)
 
     # ---------- escolha do mercado e da opção ----------
     def escolhe(self, motivo):
@@ -202,6 +258,10 @@ class Sala(object):
             del L[:300]
         EST['ticks'] += 1
         EST['ult_tick'] = ep
+        try:
+            self.lab(mk, L)
+        except Exception as e:
+            EST['lab_erro'] = str(e)[:120]
         s = self.sinal
         if s and mk == s['mk']:
             s['tk'].append(q)
@@ -472,6 +532,39 @@ def register_sala_pico(app):
         out['hist'] = L[:40]
         out['no_ar'] = bool(a)
         r = jsonify(out)
+        r.headers['Cache-Control'] = 'no-store'
+        return r
+
+    @app.route('/api/sala-pico/lab', methods=['GET'])
+    def _spico_lab():
+        try:
+            dias = max(1, min(int(request.args.get('dias', 1)), 30))
+        except Exception:
+            dias = 1
+        hj = datetime.now(BRT)
+        tot, pm = {}, {}
+        for i in range(dias):
+            c = sala.kv.jget(P + 'lab:dia:' + (hj - timedelta(days=i)).strftime('%Y-%m-%d'), {}) or {}
+            for k, v in c.items():
+                if k == '_pm':
+                    for a, b in (v or {}).items():
+                        pm.setdefault(a, b)
+                    continue
+                x = tot.setdefault(k, [0, 0])
+                x[0] += v[0]
+                x[1] += v[1]
+        rows = []
+        nomes = dict(LAB_F)
+        for k, (n, w) in tot.items():
+            f, lado, t = k.split('|')
+            p = pm.get(lado + t) or pm_padrao(int(t))
+            pre = 1.0 / (1 + p)
+            ac = w * 1.0 / n if n else 0
+            z = (ac - pre) / ((pre * (1 - pre) / n) ** 0.5) if n else 0
+            rows.append({'f': f, 'nome': nomes.get(f, f), 'lado': lado, 't': int(t), 'n': n, 'w': w, 'ac': round(ac * 100, 2), 'pre': round(pre * 100, 2),
+                         'pm': round(p, 4), 'R': round(w * p - (n - w), 2), 'Rn': round((w * p - (n - w)) / n, 4) if n else 0, 'z': round(z, 2)})
+        rows.sort(key=lambda r: -r['Rn'])
+        r = jsonify({'ok': True, 'dias': dias, 'rows': rows})
         r.headers['Cache-Control'] = 'no-store'
         return r
 
