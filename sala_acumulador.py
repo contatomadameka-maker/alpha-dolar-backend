@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""SALA-ACU-V1 — Sala de Sinais do Acumulador (Accumulator) com ticks reais.
+"""SALA-ACU-V2 — Sala de Sinais do Acumulador (Accumulator) com ticks reais.
 
 Um mercado só (padrão 1HZ25V), crescimento e alvo fixos (padrão 3% e 5 ticks).
 O motor lê os ticks reais da Deriv e só dá sinal quando o mercado fica calmo (os últimos 8 ticks andaram menos de
@@ -10,19 +10,23 @@ pelos próprios ticks e marca "corredor estimado".
 O placar é em dinheiro (R = valor da entrada), porque no Accumulator muitos WIN pequenos podem perder para um LOSS.
 
 O motor roda só onde SALAS_FORA não está ligado (serviço alpha-salas). O serviço principal só lê o Redis.
+V2: ciclos com gale (padrão até o G2, env SALA_ACU_GALES): depois de um LOSS a sala manda o G1 no próximo momento calmo, com
+entrada maior (calculada para recuperar e ainda ganhar o valor da entrada). Placar por ciclo (com gale) e por sinal de entrada (sem gale).
 Rotas: GET /api/sala-acu/agora  ·  GET /api/sala-acu/placar?dias=N
 """
 import os, json, time, math, threading, uuid
 from datetime import datetime, timezone, timedelta
 
-VERSAO = 'SALA-ACU-V1'
+VERSAO = 'SALA-ACU-V2'   # V2: gale 1 e 2 (ciclos), placar por ciclo com e sem gale
 P = 'sala_acu:'
 BRT = timezone(timedelta(hours=-3))
 MK = os.environ.get('SALA_ACU_MK', '1HZ25V')
 G = float(os.environ.get('SALA_ACU_G', '0.03'))
 N = int(os.environ.get('SALA_ACU_N', '5'))
 CALMA_K, CALMA_F = 8, 0.55
-ESPERA = int(os.environ.get('SALA_ACU_ESPERA', '45'))   # segundos entre um sinal e o próximo
+ESPERA = int(os.environ.get('SALA_ACU_ESPERA', '45'))   # segundos entre um ciclo e o próximo
+ESPERA_GALE = int(os.environ.get('SALA_ACU_ESPERA_GALE', '8'))   # segundos até o gale (o gale também espera o mercado calmo)
+GMAX = max(0, min(3, int(os.environ.get('SALA_ACU_GALES', '2'))))
 MARGEM = 0.97
 WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
                        'wss://api.derivws.com/trading/v1/options/ws/public',
@@ -45,6 +49,15 @@ def ganho():
 
 def precisa():
     return 1.0 / (1 + ganho())
+
+
+def stakes(gm=None):
+    """entradas de cada nível para uma entrada de 1: cada WIN no nível k recupera o que foi gasto antes e ainda ganha o mesmo que a entrada"""
+    gm = GMAX if gm is None else gm
+    g, s = ganho(), []
+    for k in range(gm + 1):
+        s.append(round((sum(s) + g) / g, 4) if k else 1.0)
+    return s
 
 
 class KV(object):
@@ -112,6 +125,8 @@ class Sala(object):
         self.sinal = None
         self.ult = None
         self.prox = time.time() + 20
+        self.lvl = 0
+        self.ciclo = uuid.uuid4().hex[:8]
         self.th = None
         self.ws = None
 
@@ -158,7 +173,7 @@ class Sala(object):
         D, fonte = self.D()
         EST['dist_fonte'] = fonte
         if agora >= self.prox and self.calmo(D):
-            self.sinal = {'id': uuid.uuid4().hex[:10], 't': agora, 'ep': ep, 'mk': MK, 'g': G, 'N': N, 'D': D, 'fonte': fonte, 'p0': q, 'n': 0}
+            self.sinal = {'id': uuid.uuid4().hex[:10], 't': agora, 'ep': ep, 'mk': MK, 'g': G, 'N': N, 'D': D, 'fonte': fonte, 'p0': q, 'n': 0, 'lvl': self.lvl, 'ciclo': self.ciclo}
             log('sinal', self.sinal['id'], MK, 'D=%.5f' % D, fonte)
         if EST['ticks'] % 2 == 0 or self.sinal:
             self.publica()
@@ -167,9 +182,15 @@ class Sala(object):
         s = self.sinal
         self.sinal = None
         r = round(ganho(), 4) if win else -1.0
-        res = {'id': s['id'], 't': s['t'], 'mk': s['mk'], 'g': s['g'], 'N': s['N'], 'n': n, 'win': win, 'r': r, 'fonte': s['fonte']}
+        res = {'id': s['id'], 't': s['t'], 'mk': s['mk'], 'g': s['g'], 'N': s['N'], 'n': n, 'win': win, 'r': r, 'fonte': s['fonte'], 'lvl': s.get('lvl', 0), 'ciclo': s.get('ciclo'), 'gm': GMAX}
+        if win or s.get('lvl', 0) >= GMAX:
+            res['fim'] = 1   # o ciclo acabou neste sinal
+            self.lvl, self.ciclo = 0, uuid.uuid4().hex[:8]
+            self.prox = time.time() + ESPERA
+        else:
+            self.lvl = s.get('lvl', 0) + 1
+            self.prox = time.time() + ESPERA_GALE
         self.ult = dict(res, tf=time.time())
-        self.prox = time.time() + ESPERA
         k = P + 'dia:' + datetime.fromtimestamp(s['t'], BRT).strftime('%Y-%m-%d')
         L = self.kv.jget(k, []) or []
         L.insert(0, res)
@@ -179,7 +200,7 @@ class Sala(object):
 
     def publica(self):
         D, fonte = self.D()
-        out = {'v': VERSAO, 't': time.time(), 'mk': MK, 'nome': NOMES.get(MK, MK), 'g': G, 'N': N, 'ganho': round(ganho(), 4), 'precisa': round(precisa(), 4),
+        out = {'v': VERSAO, 't': time.time(), 'mk': MK, 'nome': NOMES.get(MK, MK), 'g': G, 'N': N, 'ganho': round(ganho(), 4), 'precisa': round(precisa(), 4), 'gm': GMAX, 'stakes': stakes(), 'lvl': self.lvl, 'ciclo': self.ciclo,
                'fase': 'entrada' if self.sinal else 'espera', 'sinal': self.sinal, 'ult': self.ult, 'prox': self.prox,
                'calmo': bool(not self.sinal and self.calmo(D)), 'fonte': fonte, 'ticks': EST['ticks']}
         if self.px and D:
@@ -295,10 +316,37 @@ class Sala(object):
 
 
 def placar(L):
+    """L = sinais (mais novo primeiro). Placar por CICLO (com gale) e por sinal de entrada (sem gale)."""
     n = sum(1 for x in L)
     w = sum(1 for x in L if x.get('win'))
-    R = round(sum(float(x.get('r') or 0) for x in L), 3)
-    return {'n': n, 'w': w, 'l': n - w, 'acerto': round(w * 100.0 / n, 1) if n else None, 'R': R}
+    g = ganho()
+    sg = [x for x in L if not x.get('lvl')]
+    sem = round(sum(g if x.get('win') else -1.0 for x in sg), 3)
+    cic, por = [], {}
+    for x in L:
+        if x.get('ciclo') is None:
+            por[x['id']] = [x]
+        else:
+            por.setdefault(x['ciclo'], []).append(x)
+    for k, xs in por.items():
+        xs = sorted(xs, key=lambda y: y.get('t', 0))
+        u = xs[-1]
+        if not (u.get('fim') or u.get('win') or u.get('ciclo') is None):
+            continue   # ciclo ainda em andamento
+        st = stakes(u.get('gm', GMAX))
+        if u.get('win'):
+            cic.append({'win': True, 'lvl': u.get('lvl', 0), 'r': round(g, 4), 't': xs[0].get('t')})
+        else:
+            cic.append({'win': False, 'lvl': u.get('lvl', 0), 'r': -round(sum(st[:u.get('lvl', 0) + 1]), 4), 't': xs[0].get('t')})
+    cw = [0] * (GMAX + 1)
+    for c in cic:
+        if c['win'] and c['lvl'] <= GMAX:
+            cw[c['lvl']] += 1
+    nc = len(cic)
+    wc = sum(cw)
+    return {'n': n, 'w': w, 'l': n - w, 'acerto': round(w * 100.0 / n, 1) if n else None, 'R': round(sum(c['r'] for c in cic), 3),
+            'ciclos': nc, 'cw': cw, 'cl': nc - wc, 'acerto_ciclo': round(wc * 100.0 / nc, 1) if nc else None,
+            'sem_gale': {'n': len(sg), 'w': sum(1 for x in sg if x.get('win')), 'R': sem}}
 
 
 def register_sala_acumulador(app):
@@ -311,7 +359,7 @@ def register_sala_acumulador(app):
     def _sacu_agora():
         a = sala.kv.jget(P + 'agora', None)
         L = sala.kv.jget(P + 'dia:' + hoje(), []) or []
-        out = a or {'v': VERSAO, 'fase': 'off', 'mk': MK, 'nome': NOMES.get(MK, MK), 'g': G, 'N': N, 'ganho': round(ganho(), 4), 'precisa': round(precisa(), 4)}
+        out = a or {'v': VERSAO, 'fase': 'off', 'mk': MK, 'nome': NOMES.get(MK, MK), 'g': G, 'N': N, 'ganho': round(ganho(), 4), 'precisa': round(precisa(), 4), 'gm': GMAX, 'stakes': stakes()}
         out['agora_srv'] = time.time()
         out['placar'] = placar(L)
         out['hist'] = L[:40]
@@ -331,7 +379,7 @@ def register_sala_acumulador(app):
         for i in range(dias):
             d = (hj - timedelta(days=i)).strftime('%Y-%m-%d')
             out.append(dict(placar(sala.kv.jget(P + 'dia:' + d, []) or []), dia=d))
-        return jsonify({'ok': True, 'dias': out, 'ganho': round(ganho(), 4), 'precisa': round(precisa(), 4), 'motor': EST})
+        return jsonify({'ok': True, 'dias': out, 'ganho': round(ganho(), 4), 'precisa': round(precisa(), 4), 'gm': GMAX, 'stakes': stakes(), 'motor': EST})
 
     log('%s registrada (motor %s)' % (VERSAO, 'ligado' if not os.environ.get('SALAS_FORA') else 'fora'))
     return sala
