@@ -4570,6 +4570,13 @@ try:
 except Exception as _e_nacu:
     print('[Nuvem Acu] nao registrou:', _e_nacu)
 
+# SALA-ACU-TG-V1: Telegram da Sala do Acumulador (Alpha Colheita)
+try:
+    from sala_acu_tg import register_sala_acu_tg
+    register_sala_acu_tg(app)
+except Exception as _e_acutg:
+    print('[Sala Acu TG] nao registrou:', _e_acutg)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
