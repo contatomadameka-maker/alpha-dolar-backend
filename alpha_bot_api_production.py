@@ -4563,6 +4563,13 @@ try:
 except Exception as _e_stouch:
     print('[Sala Touch] nao registrou:', _e_stouch)
 
+# NUVEM-ACU-V1: robo da Sala do Acumulador na nuvem (no mesmo processo do motor da sala)
+try:
+    from nuvem_acu import register_nuvem_acu
+    register_nuvem_acu(app)
+except Exception as _e_nacu:
+    print('[Nuvem Acu] nao registrou:', _e_nacu)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push

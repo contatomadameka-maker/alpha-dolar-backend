@@ -17,7 +17,10 @@ Rotas: GET /api/sala-acu/agora  ·  GET /api/sala-acu/placar?dias=N
 import os, json, time, math, threading, uuid
 from datetime import datetime, timezone, timedelta
 
-VERSAO = 'SALA-ACU-V2'   # V2: gale 1 e 2 (ciclos), placar por ciclo com e sem gale
+VERSAO = 'SALA-ACU-V3'   # V3: conta a partir do tick em que a compra no sinal comeca (ALINHA) + avisa o robo na nuvem no tick do sinal
+OUVINTES = []   # SALA-ACU-V3: funcoes chamadas no tick do sinal (robo na nuvem compra na hora)
+ALINHA = os.environ.get('SALA_ACU_ALINHA', '1') != '0'
+_VERSAO_V2 = 'SALA-ACU-V2'   # V2: gale 1 e 2 (ciclos), placar por ciclo com e sem gale
 P = 'sala_acu:'
 BRT = timezone(timedelta(hours=-3))
 MK = os.environ.get('SALA_ACU_MK', '1HZ25V')
@@ -162,11 +165,16 @@ class Sala(object):
         s = self.sinal
         if s:
             s['n'] += 1
+            if ALINHA and s['n'] == 1:   # SALA-ACU-V3: este e o tick de entrada de quem comprou no sinal (a Deriv comeca a contar dele)
+                s['pe'] = q
+                self.publica()
+                return
+            nn = s['n'] - (1 if ALINHA else 0)
             d = abs(self.px[-1] - self.px[-2])
             if d >= s['D']:
-                self.fecha(False, s['n'])
-            elif s['n'] >= s['N']:
-                self.fecha(True, s['n'])
+                self.fecha(False, nn)
+            elif nn >= s['N']:
+                self.fecha(True, nn)
             else:
                 self.publica()
             return
@@ -175,6 +183,13 @@ class Sala(object):
         if agora >= self.prox and self.calmo(D):
             self.sinal = {'id': uuid.uuid4().hex[:10], 't': agora, 'ep': ep, 'mk': MK, 'g': G, 'N': N, 'D': D, 'fonte': fonte, 'p0': q, 'n': 0, 'lvl': self.lvl, 'ciclo': self.ciclo}
             log('sinal', self.sinal['id'], MK, 'D=%.5f' % D, fonte)
+            if ALINHA:
+                self.sinal['al'] = 1
+            for f in list(OUVINTES):   # SALA-ACU-V3: robo na nuvem compra agora, no tick do sinal
+                try:
+                    f(dict(self.sinal))
+                except Exception as e:
+                    log('ouvinte', e)
         if EST['ticks'] % 2 == 0 or self.sinal:
             self.publica()
 
