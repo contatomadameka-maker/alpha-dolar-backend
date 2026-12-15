@@ -4577,6 +4577,13 @@ try:
 except Exception as _e_acutg:
     print('[Sala Acu TG] nao registrou:', _e_acutg)
 
+# SALA-ACU-LAB-V1: laboratorio da Sala do Acumulador (so no admin)
+try:
+    from sala_acu_lab import register_sala_acu_lab
+    register_sala_acu_lab(app)
+except Exception as _e_acelab:
+    print('[Sala Acu Lab] nao registrou:', _e_acelab)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
