@@ -23,7 +23,8 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-CLIQUE2-V1.11'  # V1.11: gatilho A FAVOR (N ticks a favor seguidos) alem do contra (CLIQUE2-FAVOR-V1) · V1.10: a entrada VIRTUAL espera o mesmo gatilho (ticks contra) da real, igual à estratégia do catalogador · V1.9: ENTRAR APÓS O HIT (virtual com os gales, conta WIN ou LOSS seguidos, igual ao Double; terminou a entrada real, volta ao virtual) · V1.8: TICK A TICK — o resultado dos dígitos é lido no próprio tick (sem esperar a Deriv confirmar) e o gale entra sempre no tick seguinte; a Deriv confere o valor depois (NUVEM-CLIQUE2-TICK-V1) · V1.7: confere o resultado mais rapido e o gale entra no tick seguinte possivel (NUVEM-CLIQUE2-RAPIDO-V1) · V1.6: opera a estrategia escolhida no catalogador (ficha + mercado + gatilho) · NUVEM-CLIQUE2-FIXA-V1 · V1.5: destrava o ligar quando ficou uma entrada antiga sem resultado ·  # V1.4: zerar com gale em andamento fica pendente e zera no fim da recuperação ·  # V1.3: cada pessoa escolhe os tipos de ficha ·  # V1.2: fichas Sobe/Desce de 1 tick + famílias ligadas pelo admin ·  # V1.1: zerar a sessão ·
+VERSAO = 'NUVEM-CLIQUE2-V1.12'  # V1.12: gatilho SEQUENCIA A/B (igual a Ponte: A = acima da barreira, B = abaixo) na estrategia do catalogador (CLIQUE2-SEQ-V1) · antes:
+_V111 = 'NUVEM-CLIQUE2-V1.11'  # V1.11: gatilho A FAVOR (N ticks a favor seguidos) alem do contra (CLIQUE2-FAVOR-V1) · V1.10: a entrada VIRTUAL espera o mesmo gatilho (ticks contra) da real, igual à estratégia do catalogador · V1.9: ENTRAR APÓS O HIT (virtual com os gales, conta WIN ou LOSS seguidos, igual ao Double; terminou a entrada real, volta ao virtual) · V1.8: TICK A TICK — o resultado dos dígitos é lido no próprio tick (sem esperar a Deriv confirmar) e o gale entra sempre no tick seguinte; a Deriv confere o valor depois (NUVEM-CLIQUE2-TICK-V1) · V1.7: confere o resultado mais rapido e o gale entra no tick seguinte possivel (NUVEM-CLIQUE2-RAPIDO-V1) · V1.6: opera a estrategia escolhida no catalogador (ficha + mercado + gatilho) · NUVEM-CLIQUE2-FIXA-V1 · V1.5: destrava o ligar quando ficou uma entrada antiga sem resultado ·  # V1.4: zerar com gale em andamento fica pendente e zera no fim da recuperação ·  # V1.3: cada pessoa escolhe os tipos de ficha ·  # V1.2: fichas Sobe/Desce de 1 tick + famílias ligadas pelo admin ·  # V1.1: zerar a sessão ·
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
         '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
@@ -65,6 +66,12 @@ def r2(v):
 
 def ceil2(v):
     return math.ceil(float(v) * 100 - 1e-6) / 100.0
+
+
+def ab_tok(ct, bar, d):   # CLIQUE2-SEQ-V1: A = acima da barreira, B = abaixo (Over 4: A = 5-9, B = 0-4 · Under 5: A = 5-9, B = 0-4)
+    if ct == 'DIGITOVER':
+        return 'A' if d > bar else 'B'
+    return 'A' if d >= bar else 'B'
 
 
 def ok(ct, bar, d, up=None):
@@ -437,7 +444,12 @@ class NuvemClique2(object):
                 ep, d, up = x[0], x[1], (x[2] if len(x) > 2 else None)
                 e['ep'] = ep
                 w = ok(e['ct'], e['bar'], d, up)
-                e['n'] = ((e['n'] + 1) if w else 0) if u.get('km') == 'favor' else (0 if w else e['n'] + 1)   # CLIQUE2-FAVOR-V1
+                sq = (u.get('fx') or {}).get('seq') if u.get('km') == 'seq' else None
+                if sq and e['ct'] in ('DIGITOVER', 'DIGITUNDER'):   # CLIQUE2-SEQ-V1: os ultimos digitos formam a sequencia
+                    e['h'] = ((e.get('h') or '') + ab_tok(e['ct'], e['bar'], d))[-len(sq):]
+                    e['n'] = len(sq) if e['h'] == sq else max([0] + [m for m in range(1, len(sq)) if e['h'][-m:] == sq[:m]])
+                else:
+                    e['n'] = ((e['n'] + 1) if w else 0) if u.get('km') == 'favor' else (0 if w else e['n'] + 1)   # CLIQUE2-FAVOR-V1
                 e['v'] = (e.get('v') or [])[-7:] + [[('▲' if up == 1 else '▼' if up == 0 else '=') if e['ct'] in ('CALL', 'PUT') else d, 1 if w else 0]]
             u['fase'] = ('👻 virtual · gatilho %d/%d em %s · %s' if e.get('vt') else '👻 HIT %d/%d em %s · %s') % (e['n'], e['k'], e['c'], NOME[e['mk']])
             if e['n'] >= e['k']:
@@ -448,7 +460,7 @@ class NuvemClique2(object):
                     u['fase'] = '👻 virtual · entrou em %s · %s (%d de %d)' % (j['c'], j['m'], int(u.get('vh_n') or 0), int(u.get('H') or 0))
                     self.op_log(conta, {'t': int(time.time()), 'aviso': '👻 Gatilho no virtual: %d tick(s) %s em %s · %s → entrada virtual' % (e['k'], 'a favor' if u.get('km') == 'favor' else 'contra', j['c'], j['m'])})
                     return True
-                self.op_log(conta, {'t': int(time.time()), 'aviso': '✔ HIT completo: %d %s virtual(is) seguido(s) em %s · %s → entrando' % (e['k'], 'WIN' if u.get('km') == 'favor' else 'LOSS', j['c'], j['m'])})
+                self.op_log(conta, {'t': int(time.time()), 'aviso': ('✔ Sequência %s completa em %s · %s → entrando' % (' '.join((u.get('fx') or {}).get('seq') or ''), j['c'], j['m'])) if u.get('km') == 'seq' else '✔ HIT completo: %d %s virtual(is) seguido(s) em %s · %s → entrando' % (e['k'], 'WIN' if u.get('km') == 'favor' else 'LOSS', j['c'], j['m'])})
                 return self.compra(conta, c, u, j) or True
             if not g['passo'] and not u.get('fx') and time.time() - e['t0'] > 90:   # entrada normal: 90 s sem HIT → analisa de novo
                 u['esp'] = None
@@ -493,7 +505,7 @@ class NuvemClique2(object):
             return True
         k = int(u.get('k') or 0)
         if g.get('novo'):
-            k = max(k, 2)
+            k = max(k, 2) if u.get('km') != 'seq' else k   # CLIQUE2-SEQ-V1: a sequencia tem o tamanho dela
             g['novo'] = False
         if k > 0 and (not g['nivel'] or u.get('kg', True)):
             T = TICKS[j['mk']]
@@ -808,6 +820,9 @@ def register_nuvem_clique2(app):
                 p, cn = .5, 'PAR' if ct == 'DIGITEVEN' else 'ÍMPAR'
             u['fx'] = {'mk': x['mk'], 'm': NOME[x['mk']], 'ct': ct, 'bar': bar, 'p': p, 'c': cn, 'k': int(num(x.get('k'), 0, 0, 6))}
             u['fx']['km'] = 'favor' if x.get('km') == 'favor' else 'contra'   # CLIQUE2-FAVOR-V1
+            sq_ = str(x.get('seq') or '').strip().upper()   # CLIQUE2-SEQ-V1
+            if x.get('km') == 'seq' and ct in ('DIGITOVER', 'DIGITUNDER') and __import__('re').match(r'^[AB]{1,8}$', sq_):
+                u['fx']['km'], u['fx']['seq'], u['fx']['k'] = 'seq', sq_, len(sq_)
             u['km'] = u['fx']['km']
             u['k'], u['kg'] = u['fx']['k'], False   # igual ao catalogador: espera os ticks contra so na entrada; o gale vai no tick seguinte
             if u['gm'] == 'nova':
@@ -826,6 +841,8 @@ def register_nuvem_clique2(app):
         if u.get('fx'):
             fx = u['fx']
             nv.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 Estratégia do catalogador: %s · %s · %s' % (fx['c'], fx['m'], 'entra sempre' if not fx['k'] else 'depois de %d tick(s) %s seguidos' % (fx['k'], 'a favor' if fx.get('km') == 'favor' else 'contra'))})
+        if (u.get('fx') or {}).get('seq'):   # CLIQUE2-SEQ-V1
+            nv.op_log(conta, {'t': int(time.time()), 'aviso': '🔤 Gatilho: sequência %s (%s) · entra no tick seguinte quando os últimos dígitos formarem a sequência' % (' '.join(u['fx']['seq']), ('A = %d a 9 · B = 0 a %d' % (u['fx']['bar'] + 1, u['fx']['bar'])) if u['fx']['ct'] == 'DIGITOVER' else ('A = %d a 9 · B = 0 a %d' % (u['fx']['bar'], u['fx']['bar'] - 1)))})
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-clique2/desligar', methods=['POST'])
