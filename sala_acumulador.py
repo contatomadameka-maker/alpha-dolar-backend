@@ -120,6 +120,16 @@ def hoje():
     return datetime.now(BRT).strftime('%Y-%m-%d')
 
 
+_PAUSA = {'t': 0, 'v': False}
+
+
+def pausada(kv):   # ADMIN-ACU-V1: sala pausada pelo admin (so segura o comeco de um ciclo novo; gale em andamento continua)
+    if time.time() - _PAUSA['t'] > 5:
+        _PAUSA['t'] = time.time()
+        _PAUSA['v'] = kv.get(P + 'pausa') == '1'
+    return _PAUSA['v']
+
+
 class Sala(object):
     def __init__(self):
         self.kv = KV()
@@ -185,7 +195,7 @@ class Sala(object):
             return
         D, fonte = self.D()
         EST['dist_fonte'] = fonte
-        if agora >= self.prox and self.calmo(D):
+        if agora >= self.prox and not (self.lvl == 0 and pausada(self.kv)) and self.calmo(D):
             self.sinal = {'id': uuid.uuid4().hex[:10], 't': agora, 'ep': ep, 'mk': MK, 'g': G, 'N': N, 'D': D, 'fonte': fonte, 'p0': q, 'n': 0, 'lvl': self.lvl, 'ciclo': self.ciclo}
             log('sinal', self.sinal['id'], MK, 'D=%.5f' % D, fonte)
             if ALINHA:
@@ -227,7 +237,7 @@ class Sala(object):
         D, fonte = self.D()
         out = {'v': VERSAO, 't': time.time(), 'mk': MK, 'nome': NOMES.get(MK, MK), 'g': G, 'N': N, 'ganho': round(ganho(), 4), 'precisa': round(precisa(), 4), 'gm': GMAX, 'stakes': stakes(), 'lvl': self.lvl, 'ciclo': self.ciclo,
                'fase': 'entrada' if self.sinal else 'espera', 'sinal': self.sinal, 'ult': self.ult, 'prox': self.prox,
-               'calmo': bool(not self.sinal and self.calmo(D)), 'fonte': fonte, 'ticks': EST['ticks']}
+               'calmo': bool(not self.sinal and self.calmo(D)), 'pausada': pausada(self.kv), 'fonte': fonte, 'ticks': EST['ticks']}
         if self.px and D:
             out['dist_pct'] = round(D / self.px[-1] * 100, 4)
         self.kv.jset(P + 'agora', out, ex=30)

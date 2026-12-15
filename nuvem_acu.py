@@ -363,11 +363,11 @@ class NuvemAcu(object):
                 ss['cic'], ss['nivel'], ss['gastou'], ss['T'], ss['gmc'] = None, 0, 0.0, None, None
             else:
                 ss['nivel'] = lv + 1
-            dg = float(u.get('deg') or 0)
-            if dg > 0:
+            dgr = float(u.get('deg') or 0)   # ADMIN-ACU-V1: nao reaproveita o nome dg (campos do contrato)
+            if dgr > 0:
                 ss['pico'] = max(float(ss.get('pico') or 0), ss['pl'])
-                if ss['pico'] >= 2 * dg:
-                    pp = c2((math.floor(ss['pico'] / dg + 1e-9) - 1) * dg)
+                if ss['pico'] >= 2 * dgr:
+                    pp = c2((math.floor(ss['pico'] / dgr + 1e-9) - 1) * dgr)
                     if ss.get('piso') is None or pp > float(ss['piso']):
                         ss['piso'] = pp
                         aviso = (aviso + ' · ' if aviso else '') + '🔒 Trava de degrau: lucro guardado %s' % f2(pp)
@@ -379,6 +379,7 @@ class NuvemAcu(object):
         elif dg:
             reg['dg'] = dg
         self.op_log(conta, reg)
+        livro_add(self.kv, conta, u.get('tipo'), reg, win)   # ADMIN-ACU-V1
         if aviso:
             self.op_log(conta, {'t': int(time.time()), 'aviso': aviso})
         grava_operacao(conta, u.get('tipo'), cid, c2(st), lucro, lv)
@@ -431,6 +432,165 @@ def grava_operacao(conta, tipo, cid, stake, pl, lv):
                 log('grava operacao', str(e)[:150])
                 time.sleep(3 + i * 5)
     threading.Thread(target=vai, daemon=True).start()
+
+
+# ---------------- ADMIN-ACU-V1: painel da Sala do Acumulador (Alpha Colheita) no admin ----------------
+_LIVRO_LOCK = threading.Lock()
+
+
+def livro_add(kv, conta, tipo, reg, win):
+    """livro do dia com cada contrato dos robos na nuvem (Robo x Sala e resultado por dia, demo e real)"""
+    try:
+        dia = datetime.fromtimestamp(reg.get('t') or time.time(), BRT).strftime('%Y-%m-%d')
+        k = P + 'livro:' + dia
+        with _LIVRO_LOCK:
+            L = kv.jget(k, []) or []
+            L.insert(0, {'t': reg.get('t'), 'conta': conta, 'real': str(tipo) == 'real', 'cid': reg.get('cid'), 'pl': reg.get('pl'), 'stake': reg.get('stake'),
+                         'g': reg.get('g'), 'atr': reg.get('atr'), 'tk': reg.get('tk'), 'sid': reg.get('sid'), 'win': bool(win)})
+            kv.jset(k, L[:4000], ex=86400 * 100)
+    except Exception as e:
+        log('livro', str(e)[:120])
+
+
+def _dias_periodo(per):
+    hj = datetime.now(BRT).date()
+    if per == 'ontem':
+        return [(hj - timedelta(days=1)).strftime('%Y-%m-%d')]
+    try:
+        n = int(per)
+    except Exception:
+        n = 1
+    n = max(1, min(90, n))
+    return [(hj - timedelta(days=i)).strftime('%Y-%m-%d') for i in range(n)]
+
+
+def _ciclos(L):
+    """ciclos fechados de uma lista de sinais da sala (mais novo primeiro): hora do fim, win, nivel, R"""
+    g, out, por = SA.ganho(), [], {}
+    for x in L:
+        por.setdefault(x.get('ciclo') or x.get('id'), []).append(x)
+    for xs in por.values():
+        xs = sorted(xs, key=lambda y: y.get('t', 0))
+        u = xs[-1]
+        if not (u.get('fim') or u.get('win') or u.get('ciclo') is None):
+            continue
+        st = SA.stakes(u.get('gm', SA.GMAX))
+        lv = int(u.get('lvl') or 0)
+        out.append({'t': xs[0].get('t'), 'tf': u.get('t'), 'win': bool(u.get('win')), 'lvl': lv, 'r': round(g, 4) if u.get('win') else -round(sum(st[:lv + 1]), 4)})
+    return out
+
+
+def register_admin_acu(app, nv):
+    from flask import request, jsonify
+    kvs = SA.KV()
+
+    def ok_admin():
+        s = os.environ.get('ADMIN_SENHA', '')
+        return bool(s) and (request.headers.get('X-Admin-Token') or request.args.get('senha', '')) == s
+
+    def nome_cli(conta):
+        try:
+            return (_nop_cliente(conta) or {}).get('bot_name') or ''
+        except Exception:
+            return ''
+
+    @app.route('/api/admin/sala-acu/painel', methods=['GET'])
+    def _adacu_painel():
+        if not ok_admin():
+            return jsonify({'ok': False, 'erro': 'sem acesso'}), 401
+        per = request.args.get('per') or 'hoje'
+        dias = _dias_periodo('1' if per in ('hoje', 'rxs') else per)
+        agora = kvs.jget(SA.P + 'agora', None)
+        L, por_dia = [], []
+        for d in dias:
+            Ld = kvs.jget(SA.P + 'dia:' + d, []) or []
+            L.extend(Ld)
+            if len(dias) > 1:
+                por_dia.append(dict(SA.placar(Ld), dia=d))
+        cic = _ciclos(L)
+        horas = {}
+        for c in cic:
+            h = datetime.fromtimestamp(c['t'] or 0, BRT).hour
+            x = horas.setdefault(h, {'h': h, 'n': 0, 'w': 0, 'r': 0.0})
+            x['n'] += 1
+            x['w'] += 1 if c['win'] else 0
+            x['r'] = round(x['r'] + c['r'], 3)
+        # robos na nuvem
+        robos = []
+        for conta in nv.lista()[:80]:
+            u = nv.cfg(conta)
+            if not u:
+                continue
+            ss = u.get('sess') or {}
+            ops = [o for o in (nv.kv.jget(P + 'ops:' + conta, []) or []) if o.get('cid')][:60]
+            ult = max([int(o.get('t') or 0) for o in ops] + [int(u.get('t_lig') or 0), int(u.get('t_parou') or 0)])
+            if not nv.ligado(conta) and time.time() - ult > 86400 * 7:
+                continue
+            robos.append({'id': conta, 'nome': nome_cli(conta), 'tipo': u.get('tipo'), 'ligado': nv.ligado(conta), 'parado': u.get('parado'), 'ult': ult,
+                          'cfg': {k: u.get(k) for k in ('ent', 'meta', 'stop', 'deg', 'gm', 'gr', 'cic', 'pulo', 'espL', 'teto')},
+                          'pl': ss.get('pl'), 'n': ss.get('n'), 'w': ss.get('w'), 'l': ss.get('l'), 'perda': ss.get('perda'), 'nivel': ss.get('nivel'),
+                          'aberto': bool(u.get('aberto')), 'tick_certo': sum(1 for o in ops if o.get('atr') == 0), 'tick_fora': sum(1 for o in ops if o.get('atr') not in (None, 0)),
+                          'ops': [{k: o.get(k) for k in ('t', 'pl', 'stake', 'g', 'atr', 'tk')} for o in ops[:8]]})
+        robos.sort(key=lambda r: (not r['ligado'], -(r['ult'] or 0)))
+        # resultado dos robos por dia (livro)
+        rdia = []
+        for d in dias:
+            Lv = nv.kv.jget(P + 'livro:' + d, []) or []
+            if not Lv:
+                continue
+            x = {'dia': d}
+            for r in Lv:
+                k = 'real' if r.get('real') else 'demo'
+                y = x.setdefault(k, {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'contas': {}})
+                y['pl'] = round(y['pl'] + float(r.get('pl') or 0), 2)
+                y['n'] += 1
+                y['w' if r.get('win') else 'l'] += 1
+                y['contas'][r.get('conta')] = 1
+            for k in ('real', 'demo'):
+                if k in x:
+                    x[k]['contas'] = len(x[k]['contas'])
+            rdia.append(x)
+        out = {'ok': True, 'versao': 'ADMIN-ACU-V1', 'robo_versao': VERSAO, 'per': per, 'agora': agora, 'no_ar': bool(agora), 'pausada': kvs.get(SA.P + 'pausa') == '1',
+               'motor': dict(SA.EST), 'motor_aqui': nv.motor, 'mk': SA.MK, 'nome_mk': SA.NOMES.get(SA.MK, SA.MK), 'N': SA.N, 'g': SA.G, 'ganho': round(SA.ganho(), 4),
+               'precisa': round(SA.precisa(), 4), 'gm': SA.GMAX, 'stakes': SA.stakes(), 'placar': SA.placar(L), 'por_dia': por_dia,
+               'horas': sorted(horas.values(), key=lambda x: x['h']), 'sinais': L[:150], 'robos': robos, 'robos_dia': rdia}
+        if per == 'rxs':   # Robo x Sala de hoje: cada contrato do robo comparado com o sinal da sala
+            sala = {x.get('id'): x for x in L}
+            lin, tot = [], {'n': 0, 'ok': 0, 'tick': 0, 'res': 0, 'sem': 0}
+            for r in (nv.kv.jget(P + 'livro:' + dias[0], []) or [])[:300]:
+                s = sala.get(r.get('sid'))
+                st = 'sem' if not s else ('res' if bool(s.get('win')) != bool(r.get('win')) else ('tick' if r.get('atr') not in (None, 0) else 'ok'))
+                tot['n'] += 1
+                tot[st] += 1
+                lin.append({'t': r.get('t'), 'conta': str(r.get('conta') or '')[-4:], 'real': r.get('real'), 'g': r.get('g'), 'stake': r.get('stake'), 'pl': r.get('pl'), 'win': r.get('win'),
+                            'atr': r.get('atr'), 'tk': r.get('tk'), 's_win': s.get('win') if s else None, 's_n': s.get('n') if s else None, 's_lvl': s.get('lvl') if s else None, 'st': st})
+            out['rxs'] = {'total': tot, 'linhas': lin}
+        r = jsonify(out)
+        r.headers['Cache-Control'] = 'no-store'
+        return r
+
+    @app.route('/api/admin/sala-acu/motor', methods=['POST'])
+    def _adacu_motor():
+        if not ok_admin():
+            return jsonify({'ok': False, 'erro': 'sem acesso'}), 401
+        d = request.get_json(silent=True) or {}
+        pausa = (d.get('acao') == 'pausa')
+        kvs.set(SA.P + 'pausa', '1' if pausa else '0')
+        return jsonify({'ok': True, 'pausada': pausa})
+
+    @app.route('/api/admin/nuvem-acu/parar', methods=['POST'])
+    def _adacu_parar():
+        if not ok_admin():
+            return jsonify({'ok': False, 'erro': 'sem acesso'}), 401
+        conta = str((request.get_json(silent=True) or {}).get('conta') or '')
+        if conta not in nv.lista():
+            return jsonify({'ok': False, 'erro': 'conta não encontrada'}), 404
+        if nv.ligado(conta):
+            u = nv.cfg(conta)
+            nv.para(conta, '■ Desligado pelo suporte da Alpha. Sessão: %s' % f2(((u.get('sess') or {}).get('pl')) or 0))
+        return jsonify({'ok': True})
+
+    log('ADMIN-ACU-V1 registrado')
 
 
 def register_nuvem_acu(app):
@@ -602,5 +762,6 @@ def register_nuvem_acu(app):
                         'n': ss.get('n'), 'w': ss.get('w'), 'l': ss.get('l'), 'tick_certo': sum(1 for o in ops if o['atr'] == 0), 'tick_fora': sum(1 for o in ops if o['atr'] != 0)})
         return jsonify({'ok': True, 'versao': VERSAO, 'motor_aqui': nv.motor, 'pessoas': out})
 
+    register_admin_acu(app, nv)   # ADMIN-ACU-V1
     log('%s registrada' % VERSAO)
     return nv
