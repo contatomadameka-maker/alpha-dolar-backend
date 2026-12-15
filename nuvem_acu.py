@@ -25,7 +25,8 @@ try:
 except Exception:   # noqa
     from backend import sala_acumulador as SA   # noqa
 
-VERSAO = 'NUVEM-ACU-V2.1'   # V2.1: Telegram obrigatorio (membro do grupo Alpha Colheita) para ligar · V2   # V2: gales ate G3, gales na recuperacao, recuperar em 1 ciclo, esperar N LOSS da sala, pular ate 10, teto da entrada, tick certo pela cotacao
+VERSAO = 'NUVEM-ACU-V2.2'   # V2.2: conexao com a Deriv sempre aberta e testada (compra sem ping antes) + tempo de cada compra · V2.1 era:
+_V21 = 'NUVEM-ACU-V2.1'   # V2.1: Telegram obrigatorio (membro do grupo Alpha Colheita) para ligar · V2   # V2: gales ate G3, gales na recuperacao, recuperar em 1 ciclo, esperar N LOSS da sala, pular ate 10, teto da entrada, tick certo pela cotacao
 P = 'nuvem_acu:'
 K_LISTA = P + 'lista'
 FOLGA = 0.97          # take profit um pouco abaixo do lucro do último tick: a Deriv vende no tick certo
@@ -76,6 +77,7 @@ class NuvemAcu(object):
         self.locks, self.cons, self.vendo = {}, {}, set()
         self.ult = {}           # conta -> id do último sinal tratado (não entra 2 vezes)
         self.motor = False
+        threading.Thread(target=self.aquece, name='nacu-aquece', daemon=True).start()   # V2.2
         self.tgc = {}   # V2.1: pessoa -> (conectado, membro, quando)
 
     # ---------- V2.1: Telegram (precisa estar no grupo da sala para ligar) ----------
@@ -111,6 +113,40 @@ class NuvemAcu(object):
             r = (True, bool(mem), time.time())
         self.tgc[pessoa] = r
         return r[0], r[1]
+
+
+    # ---------- V2.2: conexao sempre quente (a compra sai sem o ping antes e cai no tick que a sala conta) ----------
+    def aquece(self):
+        while True:
+            time.sleep(3)
+            try:
+                if not self.motor:
+                    continue
+                ag = self.kv.jget(SA.P + 'agora') or {}
+                agora = time.time()
+                janela = (not ag.get('sinal')) and agora >= float(ag.get('prox') or 0) - 1.5
+                for conta in self.lista():
+                    if not self.ligado(conta):
+                        continue
+                    c = self.cons.get(conta)
+                    if c is not None and c.ws is not None and agora - (c.ult or 0) < (9 if janela else 5):
+                        continue
+                    lk = self.trava(conta)
+                    if not lk.acquire(False):
+                        continue
+                    try:
+                        u = self.cfg(conta)
+                        if u.get('aberto') or not u.get('tok'):
+                            continue
+                        self.con(conta, u).req({'ping': 1}, 3)
+                    except PermissionError:
+                        pass
+                    except Exception as e:
+                        log('aquece', conta[-3:], str(e)[:80])
+                    finally:
+                        lk.release()
+            except Exception as e:
+                log('aquece', str(e)[:100])
 
     # ---------- armazenamento ----------
     def lista(self):
@@ -267,7 +303,7 @@ class NuvemAcu(object):
         b = r.get('buy') or {}
         cid = str(b.get('contract_id'))
         u = self.cfg(conta)
-        u['aberto'] = {'cid': cid, 'st': float(b.get('buy_price') or st), 'lv': lv, 't': int(t0), 'ep': int(s.get('ep') or 0), 'sid': s.get('id')}
+        u['aberto'] = {'cid': cid, 'st': float(b.get('buy_price') or st), 'lv': lv, 't': int(t0), 'ep': int(s.get('ep') or 0), 'sid': s.get('id'), 'ms': int((time.time() - float(s.get('t') or t0)) * 1000)}
         self.salva(conta, u)
         log('%s…%s entrou %s G%d cid=%s em %.2fs' % (conta[:3], conta[-3:], f2(st), lv, cid, time.time() - t0))
         threading.Thread(target=self.acompanha, args=(conta, cid), daemon=True).start()
@@ -332,6 +368,7 @@ class NuvemAcu(object):
             if str((u.get('aberto') or {}).get('cid')) != str(cid):
                 return
             sid = (u.get('aberto') or {}).get('sid')
+            ms = (u.get('aberto') or {}).get('ms')   # V2.2
             u['aberto'] = None
             ss = u.get('sess') or sess_nova()
             gm = int(ss['gmc']) if ss.get('gmc') is not None else int(u.get('gm', 2))
@@ -373,7 +410,7 @@ class NuvemAcu(object):
                         aviso = (aviso + ' · ' if aviso else '') + '🔒 Trava de degrau: lucro guardado %s' % f2(pp)
             u['sess'] = ss
             self.salva(conta, u)
-        reg = {'t': int(time.time()), 'cid': cid, 'pl': lucro, 'stake': c2(st), 'g': lv, 'tipo': 'Acumulador %d%%' % round(SA.G * 100), 'sym': SA.NOMES.get(SA.MK, SA.MK), 'tk': tk, 'sid': sid}
+        reg = {'t': int(time.time()), 'cid': cid, 'pl': lucro, 'stake': c2(st), 'g': lv, 'tipo': 'Acumulador %d%%' % round(SA.G * 100), 'sym': SA.NOMES.get(SA.MK, SA.MK), 'tk': tk, 'sid': sid, 'ms': ms}
         if atr is not None:
             reg['atr'] = atr
         elif dg:
@@ -446,7 +483,7 @@ def livro_add(kv, conta, tipo, reg, win):
         with _LIVRO_LOCK:
             L = kv.jget(k, []) or []
             L.insert(0, {'t': reg.get('t'), 'conta': conta, 'real': str(tipo) == 'real', 'cid': reg.get('cid'), 'pl': reg.get('pl'), 'stake': reg.get('stake'),
-                         'g': reg.get('g'), 'atr': reg.get('atr'), 'tk': reg.get('tk'), 'sid': reg.get('sid'), 'win': bool(win)})
+                         'g': reg.get('g'), 'atr': reg.get('atr'), 'tk': reg.get('tk'), 'sid': reg.get('sid'), 'ms': reg.get('ms'), 'win': bool(win)})
             kv.jset(k, L[:4000], ex=86400 * 100)
     except Exception as e:
         log('livro', str(e)[:120])
