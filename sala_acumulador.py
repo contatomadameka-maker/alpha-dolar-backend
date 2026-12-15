@@ -19,6 +19,8 @@ from datetime import datetime, timezone, timedelta
 
 VERSAO = 'SALA-ACU-V3'   # V3: conta a partir do tick em que a compra no sinal comeca (ALINHA) + avisa o robo na nuvem no tick do sinal
 OUVINTES = []   # SALA-ACU-V3: funcoes chamadas no tick do sinal (robo na nuvem compra na hora)
+OUVINTES_RES = []   # SALA-ACU-V3.1: funcoes chamadas com o resultado de cada sinal
+ULT = []   # SALA-ACU-V3.1: ultimos ticks (epoch, cotacao) para conferir o tick de entrada do robo
 ALINHA = os.environ.get('SALA_ACU_ALINHA', '1') != '0'
 _VERSAO_V2 = 'SALA-ACU-V2'   # V2: gale 1 e 2 (ciclos), placar por ciclo com e sem gale
 P = 'sala_acu:'
@@ -157,6 +159,9 @@ class Sala(object):
 
     def on_tick(self, q, ep):
         self.px.append(q)
+        ULT.append((ep, q))   # SALA-ACU-V3.1
+        if len(ULT) > 900:
+            del ULT[:300]
         if len(self.px) > 400:
             del self.px[:100]
         EST['ticks'] += 1
@@ -211,6 +216,11 @@ class Sala(object):
         L.insert(0, res)
         self.kv.jset(k, L[:3000], ex=86400 * 45)
         log('resultado', 'WIN' if win else 'LOSS', n, 'ticks')
+        for f in list(OUVINTES_RES):   # SALA-ACU-V3.1
+            try:
+                f(dict(res))
+            except Exception as e:
+                log('ouvinte res', e)
         self.publica()
 
     def publica(self):

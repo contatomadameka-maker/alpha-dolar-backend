@@ -25,7 +25,7 @@ try:
 except Exception:   # noqa
     from backend import sala_acumulador as SA   # noqa
 
-VERSAO = 'NUVEM-ACU-V1'
+VERSAO = 'NUVEM-ACU-V2'   # V2: gales ate G3, gales na recuperacao, recuperar em 1 ciclo, esperar N LOSS da sala, pular ate 10, teto da entrada, tick certo pela cotacao
 P = 'nuvem_acu:'
 K_LISTA = P + 'lista'
 FOLGA = 0.97          # take profit um pouco abaixo do lucro do último tick: a Deriv vende no tick certo
@@ -66,7 +66,7 @@ def niveis(T, gm):
 
 def sess_nova():
     return {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'ini': int(time.time()), 'pico': 0.0, 'piso': None, 'cic': None, 'nivel': 0, 'gastou': 0.0,
-            'perda': 0.0, 'rest': 0, 'parc': 0.0, 'T': None, 'pulo': 0}
+            'perda': 0.0, 'rest': 0, 'parc': 0.0, 'T': None, 'pulo': 0, 'espL': 0, 'gmc': None}
 
 
 class NuvemAcu(object):
@@ -133,6 +133,25 @@ class NuvemAcu(object):
             except Exception as e:
                 log('no_sinal', conta[-3:], e)
 
+    def no_res(self, res):
+        """V2: resultado de cada sinal da sala (para "esperar N LOSS da sala antes de recuperar")"""
+        if res.get('win'):
+            return
+        for conta in self.lista():
+            try:
+                if not self.ligado(conta):
+                    continue
+                with self.trava(conta):
+                    u = self.cfg(conta)
+                    ss = u.get('sess') or {}
+                    if ss.get('cic') is None and int(ss.get('espL') or 0) > 0:
+                        ss['espL'] = int(ss['espL']) - 1
+                        u['sess'] = ss
+                        self.salva(conta, u)
+                        self.op_log(conta, {'t': int(time.time()), 'aviso': '📉 LOSS da sala' + (' · faltam %d LOSS antes de recuperar' % ss['espL'] if ss['espL'] else ' · a recuperação pode começar' + (' (depois de pular %d sinal(is))' % int(ss.get('pulo') or 0) if int(ss.get('pulo') or 0) else ' no próximo sinal'))})
+            except Exception as e:
+                log('no_res', conta[-3:], e)
+
     def entra(self, conta, s):
         with self.trava(conta):
             if not self.ligado(conta):
@@ -147,6 +166,8 @@ class NuvemAcu(object):
             if ss.get('cic') is None:
                 if lvl != 0:
                     return   # o ciclo do robô começa num sinal de ENTRADA da sala
+                if int(ss.get('espL') or 0) > 0:   # V2: esperando N LOSS da sala antes de recuperar
+                    return
                 if int(ss.get('pulo') or 0) > 0:
                     ss['pulo'] = int(ss['pulo']) - 1
                     u['sess'] = ss
@@ -158,8 +179,17 @@ class NuvemAcu(object):
                 ss['cic'] = s.get('id')
                 ss['nivel'] = 0
                 ss['gastou'] = 0.0
+                gr = int(u.get('gr', -1))
+                ss['gmc'] = gr if (int(ss.get('rest') or 0) > 0 and gr >= 0) else gm   # V2: gales do ciclo de recuperacao
+            gmc = int(ss['gmc']) if ss.get('gmc') is not None else gm
             lv = int(ss.get('nivel') or 0)
-            st = niveis(ss['T'], gm)[min(lv, gm)]
+            st = niveis(ss['T'], gmc)[min(lv, gmc)]
+            teto = float(u.get('teto') or 0)
+            if teto > 0 and st > teto * float(u['ent']) + 1e-9 and (lv > 0 or int(ss.get('rest') or 0) > 0):   # V2: teto da entrada
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '🛡 A próxima entrada (%s) passaria do teto de %d× a entrada (%s): assumi a perda e voltei para a entrada normal.' % (f2(st), teto, f2(teto * float(u['ent'])))})
+                ss.update({'perda': 0.0, 'rest': 0, 'parc': 0.0, 'cic': s.get('id'), 'nivel': 0, 'gastou': 0.0, 'T': float(u['ent']) * ganho(), 'gmc': gm})
+                gmc, lv = gm, 0
+                st = niveis(ss['T'], gm)[0]
             pl = float(ss.get('pl') or 0)
             u['sess'] = ss
             self.salva(conta, u)
@@ -234,13 +264,23 @@ class NuvemAcu(object):
                 except Exception:
                     lucro = float(p.get('sell_price') or 0) - float(p.get('buy_price') or ab.get('st') or 0)
                 tk = int(p.get('tick_passed') or p.get('tick_count') or 0)
-                atr = None
-                try:
-                    if p.get('entry_tick_time') and ab.get('ep'):
-                        atr = int(p['entry_tick_time']) - int(ab['ep']) - 1   # 0 = entrou no tick seguinte ao sinal (o mesmo que a sala conta)
-                except Exception:
-                    pass
-                self.resultado(conta, cid, lucro > 0, c2(lucro), float(p.get('buy_price') or ab.get('st') or 0), int(ab.get('lv') or 0), tk, atr)
+                atr, dg = None, None
+                try:   # V2: 0 = entrou no tick seguinte ao sinal (o mesmo que a sala conta)
+                    ep0 = int(ab.get('ep') or 0)
+                    et = p.get('entry_tick_time') or p.get('entry_spot_time')
+                    eq = p.get('entry_tick') if p.get('entry_tick') is not None else p.get('entry_spot')
+                    if et and ep0:
+                        atr = int(et) - ep0 - 1
+                    elif eq is not None and ep0:
+                        for (e, qq) in list(getattr(SA, 'ULT', [])):
+                            if e > ep0 and abs(float(qq) - float(eq)) < 1e-9:
+                                atr = int(e) - ep0 - 1
+                                break
+                    if atr is None:
+                        dg = sorted(k for k in p.keys() if 'entry' in k or 'start' in k)[:10]
+                except Exception as _e:
+                    dg = [str(_e)[:60]]
+                self.resultado(conta, cid, lucro > 0, c2(lucro), float(p.get('buy_price') or ab.get('st') or 0), int(ab.get('lv') or 0), tk, atr, dg)
                 return
             self.op_log(conta, {'t': int(time.time()), 'aviso': '⚠ Não recebi o resultado da entrada %s em 3 minutos: confira na Deriv.' % cid})
             with self.trava(conta):
@@ -251,7 +291,7 @@ class NuvemAcu(object):
         finally:
             self.vendo.discard(cid)
 
-    def resultado(self, conta, cid, win, lucro, st, lv, tk, atr):
+    def resultado(self, conta, cid, win, lucro, st, lv, tk, atr, dg=None):
         with self.trava(conta):
             u = self.cfg(conta)
             if str((u.get('aberto') or {}).get('cid')) != str(cid):
@@ -259,7 +299,7 @@ class NuvemAcu(object):
             sid = (u.get('aberto') or {}).get('sid')
             u['aberto'] = None
             ss = u.get('sess') or sess_nova()
-            gm = int(u.get('gm', 2))
+            gm = int(ss['gmc']) if ss.get('gmc') is not None else int(u.get('gm', 2))
             ss['n'] = int(ss['n']) + 1
             ss['w' if win else 'l'] = int(ss['w' if win else 'l']) + 1
             ss['pl'] = c2(float(ss['pl']) + lucro)
@@ -273,7 +313,7 @@ class NuvemAcu(object):
                         ss['perda'], ss['rest'] = 0.0, 0
                 if float(ss.get('perda') or 0) > 0:
                     aviso = 'Falta recuperar %s em %d ciclo(s)' % (f2(ss['perda']), ss['rest'])
-                ss['cic'], ss['nivel'], ss['gastou'], ss['T'] = None, 0, 0.0, None
+                ss['cic'], ss['nivel'], ss['gastou'], ss['T'], ss['gmc'] = None, 0, 0.0, None, None
             elif lv >= gm:
                 gastou = float(ss['gastou'])
                 if int(u.get('cic') or 0) > 0:
@@ -282,9 +322,10 @@ class NuvemAcu(object):
                 else:
                     ss['perda'], ss['rest'] = 0.0, 0
                 ss['pulo'] = int(u.get('pulo') or 0)
-                aviso = '✖ Ciclo perdido (%s)%s%s%s' % (f2(gastou), ' · perdeu o gale %d' % lv if lv else '', ' · recuperar em %d ciclo(s)' % ss['rest'] if ss['rest'] else '',
-                                                      ' · vai pular %d sinal(is)' % ss['pulo'] if ss['pulo'] else '')
-                ss['cic'], ss['nivel'], ss['gastou'], ss['T'] = None, 0, 0.0, None
+                ss['espL'] = int(u.get('espL') or 0)
+                aviso = '✖ Ciclo perdido (%s)%s%s%s%s' % (f2(gastou), ' · perdeu o gale %d' % lv if lv else '', ' · recuperar em %d ciclo(s)' % ss['rest'] if ss['rest'] else '',
+                                                        ' · espera %d LOSS da sala' % ss['espL'] if ss['espL'] else '', ' · vai pular %d sinal(is)' % ss['pulo'] if ss['pulo'] else '')
+                ss['cic'], ss['nivel'], ss['gastou'], ss['T'], ss['gmc'] = None, 0, 0.0, None, None
             else:
                 ss['nivel'] = lv + 1
             dg = float(u.get('deg') or 0)
@@ -300,6 +341,8 @@ class NuvemAcu(object):
         reg = {'t': int(time.time()), 'cid': cid, 'pl': lucro, 'stake': c2(st), 'g': lv, 'tipo': 'Acumulador %d%%' % round(SA.G * 100), 'sym': SA.NOMES.get(SA.MK, SA.MK), 'tk': tk, 'sid': sid}
         if atr is not None:
             reg['atr'] = atr
+        elif dg:
+            reg['dg'] = dg
         self.op_log(conta, reg)
         if aviso:
             self.op_log(conta, {'t': int(time.time()), 'aviso': aviso})
@@ -360,6 +403,8 @@ def register_nuvem_acu(app):
     nv = NuvemAcu()
     if nv.no_sinal not in SA.OUVINTES:
         SA.OUVINTES.append(nv.no_sinal)
+    if isinstance(getattr(SA, 'OUVINTES_RES', None), list) and nv.no_res not in SA.OUVINTES_RES:
+        SA.OUVINTES_RES.append(nv.no_res)
     threading.Thread(target=nv.vigia, daemon=True).start()
     cache = {}
 
@@ -419,12 +464,15 @@ def register_nuvem_acu(app):
             if u.get('aberto'):
                 return jsonify({'ok': False, 'erro': 'ainda tem uma entrada aberta; espere alguns segundos'}), 400
             ent = round(num(cf.get('ent'), 1, 1, 2000), 2)
-            gm = int(num(cf.get('gm'), 2, 0, SA.GMAX))
-            cic = int(num(cf.get('cic'), 0, 0, 6))
+            gm = int(num(cf.get('gm'), 2, 0, 3))
+            cic = int(num(cf.get('cic'), 0, 0, 10))
+            pulo = int(num(cf.get('pulo'), 0, 0, 10))
+            teto = int(num(cf.get('teto'), 0, 0, 100))
             u.update({'conta': conta, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'parado': '', 't_lig': int(time.time()),
                       'ent': ent, 'meta': round(num(cf.get('meta'), 5, 0.01, 100000), 2), 'stop': round(num(cf.get('stop'), 70, 1, 100000), 2),
-                      'deg': round(num(cf.get('deg'), 0, 0, 100000), 2), 'gm': gm, 'cic': cic if cic in (0, 2, 3, 4, 6) else 0,
-                      'pulo': int(num(cf.get('pulo'), 0, 0, 3)), 'sess': sess_nova(), 'aberto': None, 'v': VERSAO})
+                      'deg': round(num(cf.get('deg'), 0, 0, 100000), 2), 'gm': gm, 'cic': cic if cic in (0, 1, 2, 3, 4, 6, 10) else 0,
+                      'pulo': pulo if pulo in (0, 1, 2, 3, 5, 10) else 0, 'gr': int(num(cf.get('gr'), -1, -1, 3)), 'espL': int(num(cf.get('espL'), 0, 0, 3)),
+                      'teto': teto if teto in (0, 10, 20, 50, 100) else 0, 'sess': sess_nova(), 'aberto': None, 'v': VERSAO})
             if u['stop'] < ent:
                 return jsonify({'ok': False, 'erro': 'o stop precisa ser maior que a entrada'}), 400
             nv.salva(conta, u)
@@ -436,9 +484,11 @@ def register_nuvem_acu(app):
                 L.append(conta)
                 nv.kv.jset(K_LISTA, L)
         risco = sum(niveis(ent * ganho(), gm))
-        nv.op_log(conta, {'t': int(time.time()), 'aviso': '☁ ROBÔ LIGADO NA NUVEM · conta %s · entrada %s · %s%s%s · meta %s · stop %s%s · risco do ciclo %s' % (
-            info['tipo'].upper(), f2(ent), ['só entrada', 'até G1', 'até G2', 'até G3'][gm], ' · %d ciclos' % u['cic'] if u['cic'] else '',
-            ' · pula %d' % u['pulo'] if u['pulo'] else '', f2(u['meta']), f2(u['stop']), ' · degrau %s' % f2(u['deg']) if u['deg'] else '', f2(risco))})
+        nv.op_log(conta, {'t': int(time.time()), 'aviso': '☁ ROBÔ LIGADO NA NUVEM · conta %s · entrada %s · %s%s%s%s%s%s · meta %s · stop %s%s · risco do ciclo %s' % (
+            info['tipo'].upper(), f2(ent), ['só entrada', 'até G1', 'até G2', 'até G3'][gm], ' · recupera em %d ciclo(s)' % u['cic'] if u['cic'] else '',
+            (' · gales na recuperação: ' + ['sem gale', 'até G1', 'até G2', 'até G3'][u['gr']]) if u['cic'] and u['gr'] >= 0 else '',
+            ' · espera %d LOSS da sala' % u['espL'] if u['cic'] and u['espL'] else '', ' · pula %d' % u['pulo'] if u['pulo'] else '',
+            ' · teto %d×' % u['teto'] if u['teto'] else '', f2(u['meta']), f2(u['stop']), ' · degrau %s' % f2(u['deg']) if u['deg'] else '', f2(risco))})
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-acu/desligar', methods=['POST'])
