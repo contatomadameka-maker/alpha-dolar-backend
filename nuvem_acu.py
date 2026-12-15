@@ -599,8 +599,16 @@ def register_admin_acu(app, nv):
                 st = 'sem' if not s else ('res' if bool(s.get('win')) != bool(r.get('win')) else ('tick' if r.get('atr') not in (None, 0) else 'ok'))
                 tot['n'] += 1
                 tot[st] += 1
+                a = r.get('atr')   # ADMIN-ACU-V1.1: em que tick o robo entrou e quanto a compra demorou
+                kk = 'a?' if a is None else ('a0' if a <= 0 else ('a1' if a == 1 else 'a2'))
+                tot[kk] = tot.get(kk, 0) + 1
+                if r.get('ms') is not None:
+                    tot['ms_n'] = tot.get('ms_n', 0) + 1
+                    tot['ms_s'] = tot.get('ms_s', 0) + int(r['ms'])
+                    tot['ms_max'] = max(tot.get('ms_max', 0), int(r['ms']))
+                    tot['ms_' + kk] = tot.get('ms_' + kk, 0) + int(r['ms'])
                 lin.append({'t': r.get('t'), 'conta': str(r.get('conta') or '')[-4:], 'real': r.get('real'), 'g': r.get('g'), 'stake': r.get('stake'), 'pl': r.get('pl'), 'win': r.get('win'),
-                            'atr': r.get('atr'), 'tk': r.get('tk'), 's_win': s.get('win') if s else None, 's_n': s.get('n') if s else None, 's_lvl': s.get('lvl') if s else None, 'st': st})
+                            'atr': r.get('atr'), 'ms': r.get('ms'), 'tk': r.get('tk'), 's_win': s.get('win') if s else None, 's_n': s.get('n') if s else None, 's_lvl': s.get('lvl') if s else None, 'st': st})
             out['rxs'] = {'total': tot, 'linhas': lin}
         r = jsonify(out)
         r.headers['Cache-Control'] = 'no-store'
