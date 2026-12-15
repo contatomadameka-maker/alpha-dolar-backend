@@ -4584,6 +4584,13 @@ try:
 except Exception as _e_acelab:
     print('[Sala Acu Lab] nao registrou:', _e_acelab)
 
+# ADMIN-OPERANDO-V1: quem esta operando agora (admin)
+try:
+    from admin_operando import register_admin_operando
+    register_admin_operando(app)
+except Exception as _e_oper:
+    print('[Operando] nao registrou:', _e_oper)
+
 # PUSH-ALPHA-V1: avisos no celular (Web Push) + ganchos nos robos na nuvem e na Sala (fica no FIM: precisa dos robos ja carregados)
 try:
     from push_alpha import register_push
