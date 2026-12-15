@@ -25,7 +25,7 @@ try:
 except Exception:   # noqa
     from backend import sala_acumulador as SA   # noqa
 
-VERSAO = 'NUVEM-ACU-V2'   # V2: gales ate G3, gales na recuperacao, recuperar em 1 ciclo, esperar N LOSS da sala, pular ate 10, teto da entrada, tick certo pela cotacao
+VERSAO = 'NUVEM-ACU-V2.1'   # V2.1: Telegram obrigatorio (membro do grupo Alpha Colheita) para ligar · V2   # V2: gales ate G3, gales na recuperacao, recuperar em 1 ciclo, esperar N LOSS da sala, pular ate 10, teto da entrada, tick certo pela cotacao
 P = 'nuvem_acu:'
 K_LISTA = P + 'lista'
 FOLGA = 0.97          # take profit um pouco abaixo do lucro do último tick: a Deriv vende no tick certo
@@ -76,6 +76,41 @@ class NuvemAcu(object):
         self.locks, self.cons, self.vendo = {}, {}, set()
         self.ult = {}           # conta -> id do último sinal tratado (não entra 2 vezes)
         self.motor = False
+        self.tgc = {}   # V2.1: pessoa -> (conectado, membro, quando)
+
+    # ---------- V2.1: Telegram (precisa estar no grupo da sala para ligar) ----------
+    def tg_cfg(self):
+        return self.kv.jget(SA.P + 'tg') or {}
+
+    def exige_tg(self):
+        return bool(self.tg_cfg().get('chat')) and os.environ.get('SALA_ACU_TG_LIVRE', '') != '1'
+
+    def membro(self, pessoa, forca=False):
+        c = self.tgc.get(pessoa)
+        if c and time.time() - c[2] < (6 if forca else (300 if c[1] else 12)):
+            return c[0], c[1]
+        uid = self.kv.get('sala_dig:tguser:' + pessoa) if pessoa else None
+        chat = self.tg_cfg().get('chat')
+        if not uid:
+            r = (False, False, time.time())
+        elif not chat:
+            r = (True, False, time.time())
+        else:
+            try:
+                try:
+                    from sala_digitos import _tg_raw
+                except Exception:
+                    from backend.sala_digitos import _tg_raw   # noqa
+                ok, erro, j = _tg_raw('getChatMember', {'chat_id': chat, 'user_id': int(uid)})
+                st = ((j or {}).get('result') or {}) if ok else {}
+                s = st.get('status') or ''
+                mem = s in ('creator', 'administrator', 'member') or (s == 'restricted' and bool(st.get('is_member')))
+            except Exception as e:
+                log('membro', e)
+                mem = bool(c and c[1])
+            r = (True, bool(mem), time.time())
+        self.tgc[pessoa] = r
+        return r[0], r[1]
 
     # ---------- armazenamento ----------
     def lista(self):
@@ -439,6 +474,19 @@ def register_nuvem_acu(app):
     def publico(u):
         return {k: v for k, v in u.items() if k != 'tok'}
 
+    def pessoa_ok(v):
+        v = str(v or '').strip()
+        return v if __import__('re').match(r'^[A-Za-z0-9_-]{3,40}$', v) else ''
+
+    @app.route('/api/sala-acu/tg/status', methods=['GET'])
+    def _sacu_tg_status():   # V2.1
+        p = pessoa_ok(request.args.get('pessoa'))
+        if not p:
+            return jsonify({'ok': False, 'erro': 'conta invalida'}), 400
+        con, mem = nv.membro(p, forca=request.args.get('forca') == '1')
+        c = nv.tg_cfg()
+        return jsonify({'ok': True, 'conectado': con, 'membro': mem, 'exige': nv.exige_tg(), 'grupo': c.get('link') or 'https://t.me/+L2KWWwhEcrIxMTMx'})
+
     def sala_viva():
         a = nv.kv.jget(SA.P + 'agora', None)
         return bool(a) and time.time() - float(a.get('t') or 0) < 60
@@ -455,6 +503,11 @@ def register_nuvem_acu(app):
                 return jsonify({'ok': False, 'erro': 'não consegui confirmar o seu plano agora; tente de novo em instantes'}), 503
             if nvp < NIVEL_PLANO:
                 return jsonify({'ok': False, 'erro': 'Conta real exige o plano Pro. Na conta demo é liberado.'}), 403
+        if nv.exige_tg():   # V2.1: precisa estar no grupo do Telegram da sala
+            p = pessoa_ok(d.get('pessoa'))
+            con, mem = nv.membro(p, forca=True) if p else (False, False)
+            if not mem:
+                return jsonify({'ok': False, 'erro': 'entre no grupo do Telegram da Alpha Colheita para ligar o robô (botão do Telegram na página)', 'tg': True}), 403
         if not sala_viva():
             return jsonify({'ok': False, 'erro': 'a sala está sem sinal agora (servidor reiniciando?); tente de novo em 1 minuto'}), 503
         conta = str(d['conta'])
