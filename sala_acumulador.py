@@ -403,6 +403,7 @@ def register_sala_acumulador(app):
         out['agora_srv'] = time.time()
         out['placar'] = placar(L)
         out['hist'] = L[:40]
+        out['n_hoje'] = len(L)   # SALA-ACU-DIA-V1
         out['no_ar'] = bool(a)
         r = jsonify(out)
         r.headers['Cache-Control'] = 'no-store'
@@ -420,6 +421,29 @@ def register_sala_acumulador(app):
             d = (hj - timedelta(days=i)).strftime('%Y-%m-%d')
             out.append(dict(placar(sala.kv.jget(P + 'dia:' + d, []) or []), dia=d))
         return jsonify({'ok': True, 'dias': out, 'ganho': round(ganho(), 4), 'precisa': round(precisa(), 4), 'gm': GMAX, 'stakes': stakes(), 'motor': EST})
+
+    @app.route('/api/sala-acu/dia', methods=['GET'])
+    def _sacu_dia():   # SALA-ACU-DIA-V1: todos os sinais de um dia (para a lista com rolagem e os horários dos LOSS)
+        d = str(request.args.get('dia') or hoje())[:10]
+        if not __import__('re').match(r'^\d{4}-\d{2}-\d{2}$', d):
+            d = hoje()
+        L = sala.kv.jget(P + 'dia:' + d, []) or []
+        g = ganho()
+        st = stakes()
+        S = [{'t': int(x.get('t') or 0), 'lvl': int(x.get('lvl') or 0), 'win': bool(x.get('win')), 'n': x.get('n'), 'fim': 1 if x.get('fim') else 0,
+              'r': round(g * (st[min(int(x.get('lvl') or 0), len(st) - 1)]) if x.get('win') else -st[min(int(x.get('lvl') or 0), len(st) - 1)], 3)} for x in L]
+        horas = {}
+        for x in S:
+            h = datetime.fromtimestamp(x['t'], BRT).hour
+            y = horas.setdefault(h, {'h': h, 'n': 0, 'l': 0, 'cl': 0})
+            y['n'] += 1
+            if not x['win']:
+                y['l'] += 1
+                if x['fim']:
+                    y['cl'] += 1
+        r = jsonify({'ok': True, 'dia': d, 'n': len(S), 'sinais': S, 'placar': placar(L), 'horas': sorted(horas.values(), key=lambda y: y['h']), 'stakes': st, 'ganho': round(g, 4)})
+        r.headers['Cache-Control'] = 'no-store'
+        return r
 
     log('%s registrada (motor %s)' % (VERSAO, 'ligado' if _motor_aqui('SALA_ACU_ONDE') else 'fora'))
     return sala
