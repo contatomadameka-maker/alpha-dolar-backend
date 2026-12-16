@@ -208,6 +208,9 @@ def piso_deg(u):   # V2.15: trava em degraus — piso = 50% do último degrau at
     pico = float((u.get('sessao') or {}).get('pico') or 0)
     if D <= 0 or pico < D - 1e-9:
         return 0.0
+    dp = int(u.get('dgp') or 0)   # DEGRAU-PCT-V1: com %, a partir de D guarda essa % do maior lucro e vai subindo junto
+    if dp > 0:
+        return r2(math.floor(pico * dp + 1e-6) / 100.0)
     return r2(math.floor(pico / D + 1e-9) * D * 0.5)
 
 
@@ -758,7 +761,8 @@ class Nuvem(object):
             threading.Thread(target=self.para, args=(conta, '⛔ a próxima entrada ($%.2f) passaria do seu limite de perda ($%.2f) · resultado %s' % (st, sl, f2(Pl))), daemon=True).start()
             return
         _pz = piso_deg(u)
-        if _pz > 0 and Pl - st < _pz - 1e-9:   # V2.15: a entrada poderia levar a sessão para baixo do piso
+        _ult = not int(u.get('dgm') or 0) or fim_do_ciclo(n, tam)[0] == n   # DEGRAU-ULTIMO-V1: com dgm so confere antes do ultimo gale do ciclo (no sinal novo para se o lucro ja voltou ao guardado)
+        if _pz > 0 and ((Pl - st < _pz - 1e-9) if _ult else (n == 0 and Pl <= _pz + 1e-9)):   # V2.15: a entrada poderia levar a sessão para baixo do piso
             u['ciclo'] = {}
             self.salva(conta, u)
             threading.Thread(target=self.para, args=(conta, '🪜 TRAVA EM DEGRAUS: guardou %s · a próxima entrada ($%.2f) poderia descer abaixo de %s' % (f2(Pl), st, f2(_pz))), daemon=True).start()
@@ -987,6 +991,8 @@ def register_nuvem_precisao(app, sala):
                   'pm': u.get('pm') or {}})
         u['espera'] = int(num(cf.get('esp'), 0, 0, 6))   # V2.8
         u['D'] = num(cf.get('D'), 0, 0, 1000)   # V2.15: trava em degraus
+        u['dgp'] = int(num(cf.get('dgp'), 0, 0, 100)) if int(num(cf.get('dgp'), 0, 0, 100)) in (30, 50, 70, 80) else 0   # DEGRAU-PCT-V1
+        u['dgm'] = 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0   # DEGRAU-ULTIMO-V1: trava so antes do ultimo gale
         u['cp'] = str(cf.get('cp') or '') if str(cf.get('cp') or '') in ('l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'm1', 'm3', 'm5', 'm10', 'm15') else ''
         if __import__('re').match(r'^l[1-6]p[1-6]$', str(cf.get('cp') or '')):   # RECUPERA-LOSS-PULO-V1: N LOSS da sala + pular X sinais
             u['cp'] = str(cf.get('cp'))

@@ -96,6 +96,9 @@ def piso_deg(u):   # V1.12: trava em degraus — piso = 50% do último degrau at
     pico = float((u.get('sessao') or {}).get('pico') or 0)
     if D <= 0 or pico < D - 1e-9:
         return 0.0
+    dp = int(u.get('dgp') or 0)   # DEGRAU-PCT-V1: com %, a partir de D guarda essa % do maior lucro e vai subindo junto
+    if dp > 0:
+        return r2(math.floor(pico * dp + 1e-6) / 100.0)
     return r2(math.floor(pico / D + 1e-9) * D * 0.5)
 
 
@@ -849,7 +852,8 @@ class Nuvem(object):
             self.para(conta, 'PARADO: a próxima entrada ($%.2f) passaria do seu limite de perda ($%.2f)' % (stake, sl))
             return
         _pz = piso_deg(u)
-        if _pz > 0 and P - stake < _pz - 1e-9:   # V1.12: a entrada poderia levar a sessão para baixo do piso
+        _ult = not int(u.get('dgm') or 0) or _fim_ciclo(n, gmax, gr)   # DEGRAU-ULTIMO-V1: com dgm so confere antes do ultimo gale do ciclo (no sinal novo para se o lucro ja voltou ao guardado)
+        if _pz > 0 and ((P - stake < _pz - 1e-9) if _ult else (n == 0 and P <= _pz + 1e-9)):   # V1.12: a entrada poderia levar a sessão para baixo do piso
             self.para(conta, '🪜 TRAVA EM DEGRAUS: guardou %s · a próxima entrada ($%.2f) poderia descer abaixo de %s' % (_m(P), stake, _m(_pz)))
             return
         mx = int(u.get('max_ent') or 0)                        # NUVEM-MAX-ENT-V1
@@ -1108,6 +1112,8 @@ def register_nuvem_digitos(app):
         u['Gr'] = int(num(cf.get('Gr'), -1, -1, 3))             # NUVEM-DIGITOS-GR-TRAVA-V1: gales nas recuperações (-1 = iguais)
         u['trava'] = int(num(cf.get('trava'), 0, 0, 90))
         u['D'] = num(cf.get('D'), 0, 0, 1000)   # V1.12: trava em degraus
+        u['dgp'] = int(num(cf.get('dgp'), 0, 0, 100)) if int(num(cf.get('dgp'), 0, 0, 100)) in (30, 50, 70, 80) else 0   # DEGRAU-PCT-V1
+        u['dgm'] = 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0   # DEGRAU-ULTIMO-V1: trava so antes do ultimo gale
         u['travaOn'] = False
         u['cp'] = str(cf.get('cp') or 'n0') if str(cf.get('cp') or 'n0') in ('n0', 's1', 's2', 's3', 's4', 's5', 's6', 'l1', 'l2', 'l3', 'l4', 'l5', 'm1', 'm3', 'm5', 'm10') else 'n0'
         if __import__('re').match(r'^l[1-5]p[1-6]$', str(cf.get('cp') or '')):   # RECUPERA-LOSS-PULO-V1
