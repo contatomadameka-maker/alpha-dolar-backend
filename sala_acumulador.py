@@ -22,6 +22,7 @@ OUVINTES = []   # SALA-ACU-V3: funcoes chamadas no tick do sinal (robo na nuvem 
 OUVINTES_RES = []   # SALA-ACU-V3.1: funcoes chamadas com o resultado de cada sinal
 ULT = []   # SALA-ACU-V3.1: ultimos ticks (epoch, cotacao) para conferir o tick de entrada do robo
 ALINHA = os.environ.get('SALA_ACU_ALINHA', '1') != '0'
+EXTRA = int(os.environ.get('SALA_ACU_EXTRA', '1'))   # SALA-ACU-V3.2: na Deriv o 1o tick depois da entrada nao cresce; colher N crescimentos = N+1 ticks (igual ao robo)
 _VERSAO_V2 = 'SALA-ACU-V2'   # V2: gale 1 e 2 (ciclos), placar por ciclo com e sem gale
 P = 'sala_acu:'
 BRT = timezone(timedelta(hours=-3))
@@ -188,7 +189,7 @@ class Sala(object):
             d = abs(self.px[-1] - self.px[-2])
             if d >= s['D']:
                 self.fecha(False, nn)
-            elif nn >= s['N']:
+            elif nn >= s['N'] + EXTRA:   # SALA-ACU-V3.2
                 self.fecha(True, nn)
             else:
                 self.publica()

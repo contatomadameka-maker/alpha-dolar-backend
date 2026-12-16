@@ -135,7 +135,7 @@ class Lab(object):
                     nn = s[0] - 1
                     if d >= s[1]:
                         self.fecha(v, ep, False)
-                    elif nn >= v.n:
+                    elif nn >= v.n + getattr(SA, 'EXTRA', 1):   # SALA-ACU-V3.2: igual a Deriv (N+1 ticks)
                         self.fecha(v, ep, True)
                     continue
                 if ep < v.prox or len(dl) < K:
