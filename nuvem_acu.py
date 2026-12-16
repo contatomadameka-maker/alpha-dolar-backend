@@ -266,7 +266,7 @@ class NuvemAcu(object):
             self.salva(conta, u)
             if max(0.0, -pl) + st > float(u['stop']) + 1e-9:
                 return self.para(conta, '⛔ STOP PROTEGIDO: a próxima entrada (%s) passaria do stop de %s. Sessão: %s' % (f2(st), f2(u['stop']), f2(pl)))
-            if ss.get('piso') is not None and pl - st < float(ss['piso']) - 1e-9:
+            if ss.get('piso') is not None and (not int(u.get('dgm') or 0) or lv >= gmc) and pl - st < float(ss['piso']) - 1e-9:   # DEGRAU-ULTIMO-V1: com dgm a trava so confere antes do ultimo gale
                 return self.para(conta, '🎯 META (trava de degrau): a próxima entrada (%s) poderia levar a sessão abaixo do lucro guardado (%s). Sessão: %s' % (f2(st), f2(ss['piso']), f2(pl)))
             self.compra(conta, u, s, st, lv)
 
@@ -427,7 +427,7 @@ class NuvemAcu(object):
             return self.para(conta, '🎯 META BATIDA: %s (meta %s)' % (f2(pl), f2(u['meta'])))
         if -pl >= float(u['stop']) - 1e-9:
             return self.para(conta, '⛔ STOP DA SESSÃO: %s (limite %s)' % (f2(pl), f2(u['stop'])))
-        if ss.get('piso') is not None and pl <= float(ss['piso']) + 1e-9:
+        if ss.get('piso') is not None and pl <= float(ss['piso']) + 1e-9 and (not int(u.get('dgm') or 0) or ss.get('cic') is None):   # DEGRAU-ULTIMO-V1: no meio do ciclo continua ate o ultimo gale
             return self.para(conta, '🎯 META (trava de degrau): o lucro voltou até o valor guardado. Sessão: %s' % f2(pl))
 
     def vigia(self):
@@ -564,7 +564,7 @@ def register_admin_acu(app, nv):
             if not nv.ligado(conta) and time.time() - ult > 86400 * 7:
                 continue
             robos.append({'id': conta, 'nome': nome_cli(conta), 'tipo': u.get('tipo'), 'ligado': nv.ligado(conta), 'parado': u.get('parado'), 'ult': ult,
-                          'cfg': {k: u.get(k) for k in ('ent', 'meta', 'stop', 'deg', 'gm', 'gr', 'cic', 'pulo', 'espL', 'teto')},
+                          'cfg': {k: u.get(k) for k in ('ent', 'meta', 'stop', 'deg', 'dgm', 'gm', 'gr', 'cic', 'pulo', 'espL', 'teto')},
                           'pl': ss.get('pl'), 'n': ss.get('n'), 'w': ss.get('w'), 'l': ss.get('l'), 'perda': ss.get('perda'), 'nivel': ss.get('nivel'),
                           'aberto': bool(u.get('aberto')), 'tick_certo': sum(1 for o in ops if o.get('atr') == 0), 'tick_fora': sum(1 for o in ops if o.get('atr') not in (None, 0)),
                           'ops': [{k: o.get(k) for k in ('t', 'pl', 'stake', 'g', 'atr', 'tk')} for o in ops[:8]]})
@@ -730,7 +730,7 @@ def register_nuvem_acu(app):
                       'ent': ent, 'meta': round(num(cf.get('meta'), 5, 0.01, 100000), 2), 'stop': round(num(cf.get('stop'), 70, 1, 100000), 2),
                       'deg': round(num(cf.get('deg'), 0, 0, 100000), 2), 'gm': gm, 'cic': cic if cic in (0, 1, 2, 3, 4, 6, 10) else 0,
                       'pulo': pulo if pulo in (0, 1, 2, 3, 5, 10) else 0, 'gr': int(num(cf.get('gr'), -1, -1, 3)), 'espL': int(num(cf.get('espL'), 0, 0, 3)),
-                      'teto': teto if teto in (0, 10, 20, 50, 100) else 0, 'sess': sess_nova(), 'aberto': None, 'v': VERSAO})
+                      'teto': teto if teto in (0, 10, 20, 50, 100) else 0, 'dgm': 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0, 'sess': sess_nova(), 'aberto': None, 'v': VERSAO})   # DEGRAU-ULTIMO-V1
             if u['stop'] < ent:
                 return jsonify({'ok': False, 'erro': 'o stop precisa ser maior que a entrada'}), 400
             nv.salva(conta, u)
@@ -746,7 +746,7 @@ def register_nuvem_acu(app):
             info['tipo'].upper(), f2(ent), ['só entrada', 'até G1', 'até G2', 'até G3'][gm], ' · recupera em %d ciclo(s)' % u['cic'] if u['cic'] else '',
             (' · gales na recuperação: ' + ['sem gale', 'até G1', 'até G2', 'até G3'][u['gr']]) if u['cic'] and u['gr'] >= 0 else '',
             ' · espera %d LOSS da sala' % u['espL'] if u['cic'] and u['espL'] else '', ' · pula %d' % u['pulo'] if u['pulo'] else '',
-            ' · teto %d×' % u['teto'] if u['teto'] else '', f2(u['meta']), f2(u['stop']), ' · degrau %s' % f2(u['deg']) if u['deg'] else '', f2(risco))})
+            ' · teto %d×' % u['teto'] if u['teto'] else '', f2(u['meta']), f2(u['stop']), (' · degrau %s%s' % (f2(u['deg']), ' (trava só antes do último gale)' if u.get('dgm') else '')) if u['deg'] else '', f2(risco))})
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-acu/desligar', methods=['POST'])
