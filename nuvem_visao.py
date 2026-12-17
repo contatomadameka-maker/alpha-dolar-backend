@@ -67,6 +67,9 @@ def _piso_deg(u, s):   # DEGRAU-NUVEM-V1: trava em degraus — a cada +$D de luc
         return 0.0
     if D <= 0 or pico < D - 1e-9:
         return 0.0
+    dp = int(u.get('dgp') or 0)   # DEGRAU-PCT-V1: com %, a partir de D guarda essa % do maior lucro e vai subindo junto
+    if dp > 0:
+        return round(math.floor(pico * dp + 1e-6) / 100.0 + 1e-9, 2)
     return round(math.floor(pico / D + 1e-9) * D * 0.5 + 1e-9, 2)
 
 
@@ -1111,7 +1114,12 @@ class NuvemVisao(object):
             u['ciclo'], u['prox'] = None, time.time() + 15
             return self.fim_ciclo(conta, u, 'CICLO ENCERRADO pelo teto da recuperação · resultado %s$%.2f' % ('+' if s['pl'] >= 0 else '−', abs(s['pl'])))
         _pz_ = _piso_deg(u, s)   # DEGRAU-NUVEM-V1
-        if _pz_ > 0 and s['pl'] - st < _pz_ - 1e-9:
+        _dgm_ = int(u.get('dgm') or 0)   # DEGRAU-ULTIMO-V1: com dgm a trava do valor guardado so confere antes do ultimo gale do ciclo
+        _ult_ = (int(g['nivel']) + 1) % (int(u.get('G') or 0) + 1) == 0
+        if _pz_ > 0 and _dgm_ and not _ult_ and (s['pl'] - st < -1e-9 or (not g['nivel'] and s['pl'] <= _pz_ + 1e-9)):   # DEGRAU-SALDO-V1: no meio do ciclo so faz o gale se o lucro da sessao cobrir
+            u['ciclo'] = None
+            return self.para(conta, u, 'TRAVA EM DEGRAUS: parou e segurou o que tinha · a entrada de $%.2f não cabe no lucro da sessão (guardado +$%.2f) · resultado %s$%.2f' % (st, _pz_, '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
+        if _pz_ > 0 and (not _dgm_ or _ult_) and s['pl'] - st < _pz_ - 1e-9:
             u['ciclo'] = None
             return self.para(conta, u, 'TRAVA EM DEGRAUS: a entrada de $%.2f poderia descer abaixo dos +$%.2f guardados · resultado %s$%.2f' % (st, _pz_, '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
         if u.get('saldo') is not None and st > float(u['saldo']) + 1e-9:
@@ -1223,7 +1231,7 @@ class NuvemVisao(object):
             u['ciclo'] = None
             self.para(conta, u, 'TRAVA DE LUCRO: perdeu depois de passar de %d%% da meta · resultado %s$%.2f' % (int(u.get('trava') or 0), sinal, abs(s['pl'])))
             return 'parou'
-        if float(s.get('piso') or 0) > 0 and s['pl'] <= float(s['piso']) + 1e-9:   # DEGRAU-NUVEM-V1
+        if float(s.get('piso') or 0) > 0 and s['pl'] <= float(s['piso']) + 1e-9 and not int(u.get('dgm') or 0):   # DEGRAU-NUVEM-V1 · DEGRAU-ULTIMO-V1: com dgm quem decide e a compra
             u['ciclo'] = None
             self.para(conta, u, 'TRAVA EM DEGRAUS: o lucro voltou até o degrau guardado (+$%.2f) · resultado %s$%.2f' % (float(s['piso']), sinal, abs(s['pl'])))
             return 'parou'
@@ -1390,7 +1398,7 @@ def register_nuvem_visao(app):
              'M': num(cf.get('M'), 2.2, 1.01, 10), 'C': int(num(cf.get('C'), 1, 1, 5)), 'cFim': 'parar' if cf.get('cFim') == 'parar' else 'reset',
              'troca': cf.get('troca') == 'troca', 'teto': int(num(cf.get('teto'), 0, 0, 90)), 'cmin': int(num(cf.get('cmin'), 3, 3, 5)), 'pausa': int(num(cf.get('pausa'), 0, 0, 600)),
              'pm': u0.get('pm') or {}, 'banca0': b0,
-             'trava': int(num(cf.get('trava'), 0, 0, 90)), 'D': num(cf.get('D'), 0, 0, 100000), 'travaOn': bool(u0.get('travaOn')) if continua else False,
+             'trava': int(num(cf.get('trava'), 0, 0, 90)), 'D': num(cf.get('D'), 0, 0, 100000), 'dgp': int(num(cf.get('dgp'), 0, 0, 100)) if int(num(cf.get('dgp'), 0, 0, 100)) in (30, 50, 70, 80) else 0, 'dgm': 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0, 'travaOn': bool(u0.get('travaOn')) if continua else False,
              'qtd': int(num(cf.get('qtd'), 1, 0, 50)), 'pia': int(num(cf.get('pia'), 60, 0, 900)), 'rw': 0,
              'conf': int(num(cf.get('conf'), 0, 0, 5)),   # NUVEM-VISAO-CONF-V1
              'jeito': 'pad' if cf.get('jeito') == 'pad' else 'conf', 'pads': [q for q in (cf.get('pads') or PADS) if q in PADS] or list(PADS),   # VISAO-PADROES-V1
