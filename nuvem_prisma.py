@@ -198,6 +198,9 @@ def _piso_deg(u, s):   # DEGRAU-NUVEM-V1
         return 0.0
     if D <= 0 or pico < D - 1e-9:
         return 0.0
+    dp = int(u.get('dgp') or 0)   # DEGRAU-PCT-V1: com %, a partir de D guarda essa % do maior lucro e vai subindo junto
+    if dp > 0:
+        return round(math.floor(pico * dp + 1e-6) / 100.0 + 1e-9, 2)
     return round(math.floor(pico / D + 1e-9) * D * 0.5 + 1e-9, 2)
 
 
@@ -811,7 +814,11 @@ class NuvemPrisma(object):
             if perda + st > L + 1e-9:
                 return self.para(conta, u, '⛔ LIMITE DE PERDA protegido: a próxima entrada de %s passaria do limite de %s · resultado %s' % (w2(st), w2(L), f2(s['pl'])))
         _pz_ = _piso_deg(u, s)   # DEGRAU-NUVEM-V1
-        if _pz_ > 0 and float(s['pl']) - st < _pz_ - 1e-9:
+        _dgm_ = int(u.get('dgm') or 0)   # DEGRAU-ULTIMO-V1: com dgm a trava do valor guardado so confere antes do ultimo gale
+        _ult_ = {'fixa': True, 'rec2': int(s.get('seq') or 0) >= 2, 'mult': int(s.get('seq') or 0) >= int(u.get('gales') or 2), 'livre': False}.get(u.get('ger') or 'fixa', (int(s.get('seq') or 0) + 1) % (int(u.get('gales') or 2) + 1) == 0)
+        if _pz_ > 0 and _dgm_ and not _ult_ and (float(s['pl']) - st < -1e-9 or (not int(s.get('seq') or 0) and float(s['pl']) <= _pz_ + 1e-9)):   # DEGRAU-SALDO-V1: no meio da recuperacao so entra se o lucro da sessao cobrir
+            return self.para(conta, u, '🪜 TRAVA EM DEGRAUS: parou e segurou o que tinha · a entrada de $%.2f não cabe no lucro da sessão (guardado +$%.2f) · resultado %s$%.2f' % (st, _pz_, '+' if float(s['pl']) >= 0 else '−', abs(float(s['pl']))))
+        if _pz_ > 0 and (not _dgm_ or _ult_) and float(s['pl']) - st < _pz_ - 1e-9:
             return self.para(conta, u, '🪜 TRAVA EM DEGRAUS: a entrada de %s poderia descer abaixo dos +$%.2f guardados · resultado %s' % (w2(st), _pz_, f2(s['pl'])))
         if u.get('saldo') is not None and st > float(u['saldo']) + 1e-9:
             return self.para(conta, u, 'PARADO: saldo insuficiente para a entrada de %s' % w2(st))
@@ -918,7 +925,7 @@ class NuvemPrisma(object):
         if meta > 0 and s['pl'] >= meta - 1e-9:
             self.para(conta, u, '🎯 META BATIDA: %s em %d operações' % (f2(s['pl']), s['n']))
             return 'parou'
-        if float(s.get('piso') or 0) > 0 and s['pl'] <= float(s['piso']) + 1e-9:
+        if float(s.get('piso') or 0) > 0 and s['pl'] <= float(s['piso']) + 1e-9 and not int(u.get('dgm') or 0):
             self.para(conta, u, '🪜 TRAVA EM DEGRAUS: o lucro voltou até o degrau guardado (+$%.2f) · resultado %s' % (float(s['piso']), f2(s['pl'])))
             return 'parou'
         if cic_fim:
@@ -1065,7 +1072,7 @@ def register_nuvem_prisma(app):
              'mult': num(cf.get('mult'), 2.3, 1.5, 3.5), 'gales': int(num(cf.get('gales'), 2, 1, 6)), 'cic': int(num(cf.get('cic'), 2, 1, 5)),
              'cfim': 'parar' if cf.get('cfim') == 'parar' else 'reset', 'hit': hit, 'ultima': bool(cf.get('ultima')),
              'conf': int(num(cf.get('conf'), 0, 0, 8)), 'pct': num(cf.get('pct'), 0, 0, 100), 'pmax': num(cf.get('pmax'), 0, 0, 100000),
-             'D': num(cf.get('D'), 0, 0, 100000), 'modo': cf.get('modo') if cf.get('modo') in ('auto', 'est', 'ambos') else 'auto', 'ests': _pest_cfg(cf.get('ests')), 'cm': cm, 'sess': zera_sess(), 'prox': 0, 'ultOp': 0, 'erros': 0, 'fase': 'ligando',
+             'D': num(cf.get('D'), 0, 0, 100000), 'dgp': int(num(cf.get('dgp'), 0, 0, 100)) if int(num(cf.get('dgp'), 0, 0, 100)) in (30, 50, 70, 80) else 0, 'dgm': 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0, 'modo': cf.get('modo') if cf.get('modo') in ('auto', 'est', 'ambos') else 'auto', 'ests': _pest_cfg(cf.get('ests')), 'cm': cm, 'sess': zera_sess(), 'prox': 0, 'ultOp': 0, 'erros': 0, 'fase': 'ligando',
              'saldo': float(info['saldo']) if info.get('saldo') is not None else None, 'hr': {}, 'pay': nv.cfg(conta).get('pay') or {}}
         nv.salva(conta, u)
         nv.kv.set(P + 'pmot:' + conta, '', ex=60)

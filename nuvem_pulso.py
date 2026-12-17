@@ -163,6 +163,9 @@ def _piso_deg(u, s):   # DEGRAU-NUVEM-V1: trava em degraus — a cada +$D de luc
         return 0.0
     if D <= 0 or pico < D - 1e-9:
         return 0.0
+    dp = int(u.get('dgp') or 0)   # DEGRAU-PCT-V1: com %, a partir de D guarda essa % do maior lucro e vai subindo junto
+    if dp > 0:
+        return round(math.floor(pico * dp + 1e-6) / 100.0 + 1e-9, 2)
     return round(math.floor(pico / D + 1e-9) * D * 0.5 + 1e-9, 2)
 
 
@@ -482,7 +485,11 @@ class NuvemPulso(object):
             if max(0.0, -s['pl']) + st > stop + 1e-9:
                 return self.para(conta, 'LIMITE DE PERDA PROTEGIDO: a próxima entrada ($%.2f) passaria do limite de $%.2f · resultado %s' % (st, stop, sinal(s['pl'])))
         _pz_ = _piso_deg(u, s)   # DEGRAU-NUVEM-V1
-        if _pz_ > 0 and s['pl'] - st < _pz_ - 1e-9:
+        _dgm_ = int(u.get('dgm') or 0)   # DEGRAU-ULTIMO-V1: com dgm a trava do valor guardado so confere antes do ultimo gale
+        _ult_ = {'fixa': True, 'rec1': float(s.get('rec') or 0) > 0, 'livre': False}.get(u.get('ger'), (int(s.get('gs') or 0) + 1) % (int(u.get('gal', 3)) + 1) == 0)
+        if _pz_ > 0 and _dgm_ and not _ult_ and (s['pl'] - st < -1e-9 or (not int(s.get('gs') or 0) and not float(s.get('rec') or 0) and s['pl'] <= _pz_ + 1e-9)):   # DEGRAU-SALDO-V1: no meio da recuperacao so entra se o lucro da sessao cobrir
+            return self.para(conta, '🪜 TRAVA EM DEGRAUS: parou e segurou o que tinha · a entrada de $%.2f não cabe no lucro da sessão (guardado +$%.2f) · resultado %s$%.2f' % (st, _pz_, '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
+        if _pz_ > 0 and (not _dgm_ or _ult_) and s['pl'] - st < _pz_ - 1e-9:
             return self.para(conta, '🪜 TRAVA EM DEGRAUS: a entrada de $%.2f poderia descer abaixo dos +$%.2f guardados · resultado %s' % (st, _pz_, sinal(s['pl'])))
         ct, bar, nome = LADOS[lado]
         prm = {'contract_type': ct, 'amount': st, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'duration': 1, 'duration_unit': 't'}
@@ -618,7 +625,7 @@ class NuvemPulso(object):
             _pz_ = _deg_sobe(u, s)   # DEGRAU-NUVEM-V1
             if _pz_:
                 self.op_log(conta, {'t': int(time.time()), 'aviso': '🪜 Degrau: o lucro chegou a +$%.2f · o robô guarda +$%.2f (não faz entrada que possa descer abaixo disso)' % (s['pico'], _pz_)})
-            if not parar and float(s.get('piso') or 0) > 0 and s['pl'] <= float(s['piso']) + 1e-9:
+            if not parar and float(s.get('piso') or 0) > 0 and s['pl'] <= float(s['piso']) + 1e-9 and not int(u.get('dgm') or 0):
                 parar = '🪜 TRAVA EM DEGRAUS: o lucro voltou até o degrau guardado (+$%.2f)' % float(s['piso'])
             meta, stop = float(u.get('meta') or 0), float(u.get('stop') or 0)
             if not parar:
@@ -762,7 +769,7 @@ def register_nuvem_pulso(app):
              'cicFim': 'parar' if cf.get('cicFim') == 'parar' else 'reset', 'ps': int(num(cf.get('ps'), 3, 0, 10)),
              'maxC': int(num(cf.get('maxC'), 60, 1, 5000)), 'maxT': int(num(cf.get('maxT'), 20, 1, 1440)), 'trail': 1 if cf.get('trail') else 0,
              'conf': int(num(cf.get('conf'), 0, 0, 5)), 'tm': int(cf.get('tm')) if str(cf.get('tm')) in ('2', '3', '10') else 0, 'trocas': 0, 'lado': cf.get('lado') if cf.get('lado') in lados_ok else '',
-             'pm': u.get('pm') or {}, 'erros': 0, 'prox': 0, 'mixI': 0, 'D': num(cf.get('D'), 0, 0, 100000), 'ult': None, 'saida_ep': 0, 'pausa_ate': 0, 'fase': 'ligando',
+             'pm': u.get('pm') or {}, 'erros': 0, 'prox': 0, 'mixI': 0, 'D': num(cf.get('D'), 0, 0, 100000), 'dgp': int(num(cf.get('dgp'), 0, 0, 100)) if int(num(cf.get('dgp'), 0, 0, 100)) in (30, 50, 70, 80) else 0, 'dgm': 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0, 'ult': None, 'saida_ep': 0, 'pausa_ate': 0, 'fase': 'ligando',
              'sessao': {'pl': 0.0, 'c': 0, 'w': 0, 'seqL': 0, 'rec': 0, 'gs': 0, 'pico': 0.0, 'cic_novo': False, 'ini': int(time.time())}}
         if u['E'] > u['stop']:
             return jsonify({'ok': False, 'erro': 'a entrada é maior que o limite de perda'}), 400
