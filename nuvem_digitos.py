@@ -853,7 +853,7 @@ class Nuvem(object):
             return
         _pz = piso_deg(u)
         _ult = not int(u.get('dgm') or 0) or _fim_ciclo(n, gmax, gr)   # DEGRAU-ULTIMO-V1: com dgm so confere antes do ultimo gale do ciclo (no sinal novo para se o lucro ja voltou ao guardado)
-        if _pz > 0 and ((P - stake < _pz - 1e-9) if _ult else (n == 0 and P <= _pz + 1e-9)):   # V1.12: a entrada poderia levar a sessão para baixo do piso
+        if _pz > 0 and ((P - stake < _pz - 1e-9) if _ult else (P - stake < -1e-9 or (n == 0 and P <= _pz + 1e-9))):   # DEGRAU-SALDO-V1: no meio do ciclo so faz o gale se o lucro cobrir · V1.12: a entrada poderia levar a sessão para baixo do piso
             self.para(conta, '🪜 TRAVA EM DEGRAUS: guardou %s · a próxima entrada ($%.2f) poderia descer abaixo de %s' % (_m(P), stake, _m(_pz)))
             return
         mx = int(u.get('max_ent') or 0)                        # NUVEM-MAX-ENT-V1

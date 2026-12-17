@@ -268,6 +268,8 @@ class NuvemAcu(object):
                 return self.para(conta, '⛔ STOP PROTEGIDO: a próxima entrada (%s) passaria do stop de %s. Sessão: %s' % (f2(st), f2(u['stop']), f2(pl)))
             if ss.get('piso') is not None and (not int(u.get('dgm') or 0) or lv >= gmc) and pl - st < float(ss['piso']) - 1e-9:   # DEGRAU-ULTIMO-V1: com dgm a trava so confere antes do ultimo gale
                 return self.para(conta, '🎯 META (trava de degrau): a próxima entrada (%s) poderia levar a sessão abaixo do lucro guardado (%s). Sessão: %s' % (f2(st), f2(ss['piso']), f2(pl)))
+            if ss.get('piso') is not None and float(ss['piso']) > 0 and int(u.get('dgm') or 0) and lv < gmc and pl - st < -1e-9:   # DEGRAU-SALDO-V1: com lucro guardado, no meio do ciclo so faz o gale se o lucro da sessao cobrir
+                return self.para(conta, '🎯 META (trava de degrau): o lucro da sessão (%s) não cobre a próxima entrada (%s) · parou e segurou o que tinha.' % (f2(pl), f2(st)))
             self.compra(conta, u, s, st, lv)
 
     def compra(self, conta, u, s, st, lv):
