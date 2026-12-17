@@ -24,7 +24,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'LINHA-GLOBAL-V1.2'   # V1.2: resultados guardados numa lista própria (não somem com os avisos) + a sessão continua até meta/limite/trava ou Nova sessão (não zera na virada do dia) · V1.1: V1.1: trava de proporção (alvo ≥ N× o limite) + multiplicador automático (o limite sempre cabe na entrada)
+VERSAO = 'LINHA-GLOBAL-V1.3'   # V1.3 TITAN-V2: confluência que vale enquanto se mantém (1 entrada por vela em cada mercado) + não joga fora sinal com alvo/limite pequeno (o robô fecha sozinho) + limite encurtado quando passa da entrada + radar dos mercados + degrau em % / só antes do último gale · V1.2: resultados guardados numa lista própria (não somem com os avisos) + a sessão continua até meta/limite/trava ou Nova sessão (não zera na virada do dia) · V1.1: V1.1: trava de proporção (alvo ≥ N× o limite) + multiplicador automático (o limite sempre cabe na entrada)
 MERC = ['frxXAUUSD', 'frxXAGUSD', 'frxXPTUSD', 'frxXPDUSD', 'cryBTCUSD', 'cryETHUSD', 'frxEURUSD']
 NOME = {'frxXAUUSD': 'Ouro', 'frxXAGUSD': 'Prata', 'frxXPTUSD': 'Platina', 'frxXPDUSD': 'Paládio',
         'cryBTCUSD': 'Bitcoin', 'cryETHUSD': 'Ethereum', 'frxEURUSD': 'Euro/Dólar'}
@@ -514,11 +514,12 @@ def e_titan(cs, x, s, agora, px, g=300):
                 alvo = p + 1.5 * at if q['dir'] == 'u' else p - 1.5 * at
             gat = {'dir': q['dir'], 'alvo': alvo, 'stop': stop, 'tag': q.get('tag') or NPAD[kk], 'mot': '%s: %s · %d de 16 a favor' % (NPAD[kk], q.get('txt'), apoio), 'tv': cs[k][0], 'pad': kk}
     if not gat and jeito in ('conf', 'ambos') and d and max(nu, nd) >= N:
-        ant = v16(cs[:-1])['V']
-        na = sum(1 for v in ant.values() if v == d)
+        na = 0 if int(x.get('cont') or 0) else sum(1 for v in v16(cs[:-1])['V'].values() if v == d)   # TITAN-V2: com 'cont' vale enquanto a confluência se mantém
         if na < N:   # a confluência acabou de chegar (não entra em toda vela)
             gat = {'dir': d, 'alvo': p + 2 * at if d == 'u' else p - 2 * at, 'stop': p - 1.5 * at if d == 'u' else p + 1.5 * at,
                    'tag': 'CONFLUÊNCIA %d/16' % max(nu, nd), 'mot': '%d das 16 análises concordam com %s' % (max(nu, nd), 'ALTA' if d == 'u' else 'BAIXA'), 'tv': cs[k][0]}
+    if gat and int(x.get('cont') or 0):
+        gat['sid'] = 'v%d' % int(cs[k][0])   # TITAN-V2: no máximo 1 entrada por vela em cada mercado
     out['gat'] = gat
     out['fase'] = ('sinal: ' + gat['mot']) if gat else '%d ▲ × %d ▼ das 16 · precisa de %d%s' % (nu, nd, N, ' ou um padrão' if jeito != 'conf' else '')
     return out
@@ -704,6 +705,9 @@ def escolhe_mult(da, ds, mq, Lm, rr):
     if not cabe:
         return None, 'o limite fica longe demais até com ×%d' % ok[0]
     return max(cabe), ''
+
+
+_RADAR = {}   # TITAN-V2: cache do radar com o robô desligado
 
 
 def fechadas(cs, g, agora=None):
@@ -1080,7 +1084,7 @@ class NuvemGlobal(object):
         """lê todos os mercados do robô; devolve o melhor sinal (ou None)"""
         x, agora = u.get('x') or {}, time.time()
         g = int(x.get('g') or ROBOS[rb]['g'])
-        leit, nota, fases, cand = {}, {}, {}, []
+        leit, nota, fases, cand, rad = {}, {}, {}, [], {}   # TITAN-V2: rad = radar dos mercados
         fora = (u.get('ciclo') or {}).get('fora') or []
         for s in u['mks']:
             if not aberto(s):
@@ -1101,6 +1105,7 @@ class NuvemGlobal(object):
                 if len(self.cache) > 400:
                     self.cache.clear()
             leit[s], nota[s], fases[s] = R.get('leit'), R.get('nota'), R.get('fase')
+            rad[s] = [NOME.get(s, s), int(R.get('nota') or 0)] + [int(v) for v in (R.get('votos') or [0, 0])[:2]] + [1 if R.get('gat') else 0, R.get('fase') or '']
             q = R.get('gat')
             if not q:
                 continue
@@ -1117,6 +1122,7 @@ class NuvemGlobal(object):
                 continue
             cand.append((R.get('nota') or 0, s, q, R))
         u['leit'], u['nota'], u['fases'] = leit, nota, fases
+        u['rad'] = {s: rad.get(s) or [NOME.get(s, s), 0, 0, 0, 0, fases.get(s) or ''] for s in u['mks']}
         if not [s for s in u['mks'] if aberto(s)]:
             u['fase'] = 'mercados escolhidos fechados agora (metais e euro fecham no fim de semana): o robô espera'
         if not cand:
@@ -1154,6 +1160,8 @@ class NuvemGlobal(object):
         pico = float((u.get('sess') or {}).get('pico') or 0)
         if D <= 0 or pico < D - 1e-9:
             return 0.0
+        if int(u.get('dgp') or 0) > 0:   # DEGRAU-PCT-V1: guarda essa % do maior lucro e sobe junto
+            return r2(math.floor(pico * int(u['dgp']) + 1e-6) / 100.0)
         return r2(math.floor(pico / D + 1e-9) * D * 0.5)
 
     def compra(self, conta, rb, c, u, s, q):
@@ -1174,6 +1182,13 @@ class NuvemGlobal(object):
         L_ = self.mults(c, s)
         mq = int(u.get('mult') or 100)
         mult, pq = escolhe_mult(da, ds, mq, L_, float(u.get('rr') if u.get('rr') is not None else 1))
+        if not mult and pq.startswith('o limite fica longe'):   # TITAN-V2: encurta o limite para caber na entrada (no menor multiplicador aceito)
+            m0 = min([v for v in (L_ or [mq]) if v <= mq] or ([min(L_)] if L_ else [mq]))
+            ds0 = 0.85 / m0
+            if da / ds0 >= float(u.get('rr') if u.get('rr') is not None else 1) - 1e-9:
+                self.op_log(conta, {'t': int(time.time()), 'rb': rb, 'aviso': '✂ %s: o limite da análise (%.2f%%) passava da entrada até com ×%d; encurtei para %.2f%% do preço' % (NOME[s], ds * 100, m0, ds0 * 100)})
+                ds, mult, pq = ds0, m0, ''
+                stop = px * (1 - ds) if d == 'u' else px * (1 + ds)
         if not mult:
             u['pult'] = [s, q.get('tag'), q.get('tv')]
             self.ignora(conta, rb, u, s, '⏭ %s: sinal ignorado — %s' % (NOME[s], pq))
@@ -1182,10 +1197,13 @@ class NuvemGlobal(object):
         tp, sl = r2(st * mult * da), r2(st * mult * ds)
         if sl >= st - 0.005:
             sl = 0   # o limite fica além do stop-out: a própria Deriv fecha quando perder a entrada inteira
-        if tp < max(0.10, st * .05) or (sl and sl < max(0.10, st * .05)):
-            u['pult'] = [s, q.get('tag'), q.get('tv')]
-            self.op_log(conta, {'t': int(time.time()), 'rb': rb, 'aviso': '%s: alvo ou limite pequeno demais para ×%d (alvo $%.2f, limite $%.2f) — aumente o multiplicador ou a entrada' % (NOME[s], mult, tp, sl)})
-            return
+        rob0 = False
+        if tp < max(0.10, st * .05) or (sl and sl < max(0.10, st * .05)):   # TITAN-V2: não joga o sinal fora — entra sem a ordem na Deriv e o robô fecha sozinho no alvo/limite
+            if tp <= 0.01:
+                u['pult'] = [s, q.get('tag'), q.get('tv')]
+                self.ignora(conta, rb, u, s, '⏭ %s: alvo pequeno demais para ×%d (alvo $%.2f) — sinal ignorado' % (NOME[s], mult, tp))
+                return
+            rob0 = True
         pior = sl * 1.15 if sl else st
         pior = min(st, pior)
         W, L = float(u.get('W') or 0), float(u.get('L') or 0)
@@ -1206,7 +1224,11 @@ class NuvemGlobal(object):
             u['ciclo'] = None
             return
         pz = self.piso(u)
-        if pz > 0 and s_['pl'] - pior < pz - 1e-9:
+        _dgm_ = int(u.get('dgm') or 0)   # DEGRAU-ULTIMO-V1: com dgm a trava do valor guardado so confere antes da ultima recuperacao do ciclo
+        _ult_ = u.get('rec') == 'sem' or int(u.get('G') or 0) == 0 or (int(g['nivel']) + 1) % (int(u.get('G') or 0) + 1) == 0
+        if pz > 0 and _dgm_ and not _ult_ and (s_['pl'] - pior < -1e-9 or (not g['nivel'] and s_['pl'] <= pz + 1e-9)):   # DEGRAU-SALDO-V1: no meio da recuperacao so entra se o lucro da sessao cobrir
+            return self.para(conta, rb, u, 'TRAVA EM DEGRAUS: parou e segurou o que tinha · a entrada não cabe no lucro da sessão (guardado +$%.2f) · resultado %s$%.2f' % (pz, sinal, abs(s_['pl'])))
+        if pz > 0 and (not _dgm_ or _ult_) and s_['pl'] - pior < pz - 1e-9:
             return self.para(conta, rb, u, 'TRAVA EM DEGRAUS: a próxima entrada poderia descer abaixo de +$%.2f guardados · resultado %s$%.2f' % (pz, sinal, abs(s_['pl'])))
         if u.get('saldo') is not None and st > float(u['saldo']) + 1e-9:
             return self.para(conta, rb, u, 'PARADO: saldo insuficiente para a entrada de $%.2f' % st)
@@ -1215,6 +1237,8 @@ class NuvemGlobal(object):
         if sl:
             lo['stop_loss'] = sl
         prm = {'contract_type': ct, 'amount': st, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'multiplier': mult, 'limit_order': lo}
+        if rob0:   # TITAN-V2
+            prm.pop('limit_order', None)
         prm[c.symkey] = s
         r = c.req({'buy': 1, 'price': st, 'parameters': prm}, 10)
         msg = ((r.get('error') or {}).get('message') or '')
@@ -1224,7 +1248,7 @@ class NuvemGlobal(object):
             prm[c.symkey] = s
             r = c.req({'buy': 1, 'price': st, 'parameters': prm}, 10)
             msg = ((r.get('error') or {}).get('message') or '')
-        rob = False
+        rob = rob0   # TITAN-V2
         if r.get('error') and any(w in msg.lower() for w in ('take profit', 'stop loss', 'limit order', 'take_profit', 'stop_loss')):
             prm.pop('limit_order', None)   # a Deriv não aceitou o alvo/limite: o robô fecha sozinho no preço
             rob = True
@@ -1256,6 +1280,8 @@ class NuvemGlobal(object):
                    'p0': px, 'alvo': alvo, 'stop': stop, 'tp': tp, 'sl': sl, 'mult': mult, 'rob': rob, 'tag': q.get('tag'), 'mot': q.get('mot'),
                    'tmax': time.time() + ROBOS[rb]['max'] * gg, 'trail': float(q.get('trail') or 0), 'pico': px, 'tst': stop}
         tipo = 'Compra' if d == 'u' else 'Venda'
+        if rob0:
+            self.op_log(conta, {'t': int(time.time()), 'rb': rb, 'aviso': '🎯 %s: alvo/limite pequenos para a ordem da Deriv (alvo $%.2f, limite $%.2f): o robô fecha sozinho quando o preço chegar' % (NOME[s], tp, sl or st)})
         if mult < mq:
             self.op_log(conta, {'t': int(time.time()), 'rb': rb, 'aviso': '⚙ multiplicador ajustado para ×%d (×%d deixaria o limite maior que a entrada)' % (mult, mq)})
         u['fase'] = '%s %s ×%d · $%.2f · alvo +$%.2f · limite −$%.2f%s' % (tipo, NOME[s], mult, u['ab']['st'], tp, sl or u['ab']['st'], (' · RECUPERAÇÃO %d' % g['nivel']) if g['nivel'] else '')
@@ -1366,7 +1392,7 @@ class NuvemGlobal(object):
             self.para(conta, rb, u, 'TRAVA DE LUCRO: perdeu depois de passar de %d%% da meta · resultado %s$%.2f' % (int(u.get('trava') or 0), sinal, abs(s['pl'])))
             return 'parou'
         pz = float(s.get('piso') or 0)
-        if pz > 0 and s['pl'] <= pz + 1e-9:
+        if pz > 0 and s['pl'] <= pz + 1e-9 and not int(u.get('dgm') or 0):   # DEGRAU-ULTIMO-V1: com dgm quem decide e a proxima entrada
             u['ciclo'] = None
             self.para(conta, rb, u, 'TRAVA EM DEGRAUS: o lucro voltou até o degrau guardado (+$%.2f) · resultado %s$%.2f' % (pz, sinal, abs(s['pl'])))
             return 'parou'
@@ -1607,7 +1633,7 @@ def register_nuvem_global(app):
         elif rb == 'cripto':
             o.update(g=one('g', (300, 900, 3600), 900), fil=lst('fil', ('mm', 'nv', 'adx'), ['mm', 'adx']), ent=one('ent', ('recuo', 'rompe'), 'recuo'), sai=one('sai', ('trail', '2r'), 'trail'))
         elif rb == 'titan':
-            o.update(g=one('g', (60, 300, 900), 300), jeito=one('jeito', ('conf', 'pad', 'ambos'), 'ambos'), n=one('n', (9, 11, 13), 11))
+            o.update(g=one('g', (60, 300, 900), 300), jeito=one('jeito', ('conf', 'pad', 'ambos'), 'ambos'), n=one('n', (9, 11, 13), 11), cont=int(x.get('cont')) if x.get('cont') in (0, 1, '0', '1') else 1)   # TITAN-V2
         elif rb == 'orion':
             o.update(est=lst('est', ('ten', 'rom', 'vol'), ['ten', 'rom', 'vol']), nmin=one('nmin', (70, 80, 90), 80), apos=one('apos', ('troca', 'fica'), 'troca'))
         elif rb == 'atlas':
@@ -1660,7 +1686,7 @@ def register_nuvem_global(app):
              'mks': x['mks'], 'x': x, 'E': E, 'W': W, 'L': L, 'mult': int(num(cf.get('mult'), 100, 1, 1000)), 'rr': num(cf.get('rr'), 1, 0, 5),
              'rec': rec, 'G': G, 'M': num(cf.get('M'), 2, 1.2, 4), 'C': int(num(cf.get('C'), 1, 1, 5)), 'cFim': 'parar' if cf.get('cFim') == 'parar' else 'reset',
              'pc': int(num(cf.get('pc'), 0, 0, 3600)), 'pausa': int(num(cf.get('pausa'), 0, 0, 3600)), 'teto': int(num(cf.get('teto'), 0, 0, 90)),
-             'trava': int(num(cf.get('trava'), 0, 0, 90)), 'D': r2(num(cf.get('D'), 0, 0, 100000)),
+             'trava': int(num(cf.get('trava'), 0, 0, 90)), 'D': r2(num(cf.get('D'), 0, 0, 100000)), 'dgp': int(num(cf.get('dgp'), 0, 0, 100)) if int(num(cf.get('dgp'), 0, 0, 100)) in (30, 50, 70, 80) else 0, 'dgm': 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0,
              'travaOn': bool(u0.get('travaOn')) if continua else False, 'banca0': float(u0.get('banca0') or 0) if continua else (saldo or 0),
              'sess': u0['sess'] if continua else {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'cw': 0, 'cl': 0, 'pico': 0.0},
              't_sess': u0.get('t_sess') if continua else int(time.time()), 'feito': u0.get('feito') or {}, 'pult': u0.get('pult'),
@@ -1780,10 +1806,33 @@ def register_nuvem_global(app):
                     leit['gat'] = {k: R['gat'].get(k) for k in ('dir', 'alvo', 'stop', 'tag', 'mot')}
             except Exception as e:
                 leit = {'fase': 'erro: %s' % str(e)[:80]}
+        rad = (u or {}).get('rad') if u and u.get('ligado') else None   # TITAN-V2: radar dos mercados
+        if rad is None and rb == 'titan':
+            try:
+                gx = int(x.get('g') or ROBOS[rb]['g'])
+                ck = json.dumps([rb, x], sort_keys=True)
+                cc = _RADAR.get(ck)
+                if cc and ag - cc[0] < 15:
+                    rad = cc[1]
+                else:
+                    rad = {}
+                    for s in x.get('mks') or []:
+                        nv.pede(s, gx)
+                        cs_ = fechadas(nv.kv.jget(P + 'cd:%s:%d' % (s, gx), []) or [], gx, ag)
+                        if not cs_ or not (merc.get(s) or {}).get('ab'):
+                            rad[s] = [NOME.get(s, s), 0, 0, 0, 0, 'mercado fechado agora' if cs_ else 'juntando velas']
+                            continue
+                        R_ = _sinal(rb, s, x, ag, (merc.get(s) or {}).get('p'), cs_)
+                        rad[s] = [NOME.get(s, s), int(R_.get('nota') or 0)] + [int(v) for v in (R_.get('votos') or [0, 0])[:2]] + [1 if R_.get('gat') else 0, R_.get('fase') or '']
+                    if len(_RADAR) > 200:
+                        _RADAR.clear()
+                    _RADAR[ck] = (ag, rad)
+            except Exception as e:
+                rad = {'erro': str(e)[:80]}
         ops = nv.ops(conta, rb, 150, 60) if d.get('so') else nv.ops(conta, None, int(num(d.get('n'), 300, 1, 600)), 60)
         return jsonify({'ok': True, 'versao': VERSAO, 'robo': rb, 'cfg': publico(u) if u else None, 'robos': rs, 'ops': ops,
                         'dias': nv.dias(conta), 'mk': mk, 'g': g, 'cd': cd, 'merc': merc, 'leit': leit, 'motor': ag - mt < 60,
-                        'robo_idade': int(ag - float(h)) if h else None, 'saldo': info.get('saldo'), 'agora': ag})
+                        'robo_idade': int(ag - float(h)) if h else None, 'saldo': info.get('saldo'), 'agora': ag, 'rad': rad})
 
     @app.route('/api/nuvem-global/lab', methods=['POST'])
     def _glb_lab():
