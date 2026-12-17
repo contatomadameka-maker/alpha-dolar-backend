@@ -4450,6 +4450,13 @@ try:
 except Exception as _e_nprz:
     print('[Nuvem Prisma] nao registrou:', _e_nprz)
 
+# NUVEM-CACADOR-V1: Alpha Cacador de Padroes (robo na nuvem)
+try:
+    from nuvem_cacador import register_nuvem_cacador
+    register_nuvem_cacador(app)
+except Exception as _e_ncac:
+    print('[Nuvem Cacador] nao registrou:', _e_ncac)
+
 # NUVEM-ALPHADEGRAU-V1: Alpha Degrau (robo na nuvem)
 try:
     from nuvem_alphadegrau import register_nuvem_alphadegrau
