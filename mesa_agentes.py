@@ -1797,6 +1797,14 @@ def register_mesa(app):
     def _hlt():
         return jsonify(hist_teste())
 
+    @app.route('/api/admin/mesa/ops', methods=['GET'])   # MESA-EXPORT-V1: tudo o que a mesa operou (real e sombra), para analise
+    def _mesa_export():
+        if not ok_admin():
+            return negado()
+        c = mesa.cfg()
+        return jsonify({'ok': True, 'versao': VERSAO, 'agora': int(time.time()), 'prot': mesa.prot(), 'agentes': c.get('agentes') or [],
+                        'ops': mesa.kv.lista(K_OPS, 20000), 'log': mesa.kv.lista(K_LOG, 300)})
+
     @app.route('/api/mesa/estado', methods=['GET'])
     def _me():
         return jsonify(mesa.estado())
