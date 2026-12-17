@@ -24,12 +24,12 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'LINHA-GLOBAL-V1.3'   # V1.3 TITAN-V2: confluência que vale enquanto se mantém (1 entrada por vela em cada mercado) + não joga fora sinal com alvo/limite pequeno (o robô fecha sozinho) + limite encurtado quando passa da entrada + radar dos mercados + degrau em % / só antes do último gale · V1.2: resultados guardados numa lista própria (não somem com os avisos) + a sessão continua até meta/limite/trava ou Nova sessão (não zera na virada do dia) · V1.1: V1.1: trava de proporção (alvo ≥ N× o limite) + multiplicador automático (o limite sempre cabe na entrada)
+VERSAO = 'LINHA-GLOBAL-V1.4'   # V1.4 SINAIS-SMC-V1: robô Alpha Sinais SMC (a regra que passou no Laboratório) + lista pública de sinais com o resultado de cada um · V1.3 TITAN-V2: confluência que vale enquanto se mantém (1 entrada por vela em cada mercado) + não joga fora sinal com alvo/limite pequeno (o robô fecha sozinho) + limite encurtado quando passa da entrada + radar dos mercados + degrau em % / só antes do último gale · V1.2: resultados guardados numa lista própria (não somem com os avisos) + a sessão continua até meta/limite/trava ou Nova sessão (não zera na virada do dia) · V1.1: V1.1: trava de proporção (alvo ≥ N× o limite) + multiplicador automático (o limite sempre cabe na entrada)
 MERC = ['frxXAUUSD', 'frxXAGUSD', 'frxXPTUSD', 'frxXPDUSD', 'cryBTCUSD', 'cryETHUSD', 'frxEURUSD']
 NOME = {'frxXAUUSD': 'Ouro', 'frxXAGUSD': 'Prata', 'frxXPTUSD': 'Platina', 'frxXPDUSD': 'Paládio',
         'cryBTCUSD': 'Bitcoin', 'cryETHUSD': 'Ethereum', 'frxEURUSD': 'Euro/Dólar'}
 CURTO = {'XAU': 'frxXAUUSD', 'XAG': 'frxXAGUSD', 'XPT': 'frxXPTUSD', 'XPD': 'frxXPDUSD', 'BTC': 'cryBTCUSD', 'ETH': 'cryETHUSD', 'EUR': 'frxEURUSD'}
-GRANS = [60, 300, 900, 3600]
+GRANS = [60, 300, 900, 3600, 86400]   # SINAIS-SMC-V1: + diário
 NV = 300
 WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
                        'wss://api.derivws.com/trading/v1/options/ws/public',
@@ -47,6 +47,7 @@ ROBOS = {
     'orion':  {'n': 'Alpha Órion', 'g': 300, 'mks': ['XAU', 'XAG', 'BTC', 'ETH', 'EUR', 'XPT', 'XPD'], 'pad': ['XAU', 'XAG', 'BTC', 'ETH', 'EUR'], 'max': 24},
     'atlas':  {'n': 'Alpha Atlas', 'g': 300, 'mks': ['XAG', 'EUR', 'XAU'], 'pad': ['XAG', 'EUR'], 'max': 12},
     'fenix':  {'n': 'Alpha Fênix', 'g': 300, 'mks': ['XAU', 'BTC', 'ETH', 'XAG'], 'pad': ['XAU', 'BTC', 'ETH'], 'max': 30},
+    'smc':    {'n': 'Alpha Sinais SMC', 'g': 300, 'mks': ['XAU', 'BTC', 'EUR', 'ETH', 'XAG'], 'pad': ['XAU', 'BTC'], 'max': 864},   # SINAIS-SMC-V1
 }
 SESS = {'lon': ('Londres', 4 * 60, 6 * 60), 'ny': ('Nova York', 9 * 60 + 30, 11 * 60 + 30), 'asia': ('Ásia', 21 * 60, 23 * 60)}   # minutos do dia (Brasília)
 NOTICIA = [6 * 60, 7 * 60, 10 * 60 + 30, 12 * 60, 16 * 60]   # horários de notícia forte (Brasília), ±20 min
@@ -682,7 +683,125 @@ def e_orion(cs, x, s, agora, px, g=300):
     return out
 
 
-ESTR = {'ouro': e_ouro, 'cripto': e_cripto, 'titan': e_titan, 'orion': e_orion, 'atlas': e_atlas, 'fenix': e_fenix}
+# ============================ ALPHA SINAIS SMC (SINAIS-SMC-V1) ============================
+# A regra que passou no Laboratório do Alpha Global (treino e conferência): SMC — depois de um rompimento de
+# estrutura (BOS), entra quando o preço volta ao order block e fecha a favor (velas de 5 min), a favor da tendência do
+# diário (fechamento acima/abaixo da EMA 20 do diário), stop 1× ATR de 1 h e alvo 2× ATR de 1 h.
+SMC_MKS = ['frxXAUUSD', 'cryBTCUSD', 'frxEURUSD', 'cryETHUSD', 'frxXAGUSD']
+SMC_SX = {'a12': (1.0, 2.0), 'a153': (1.5, 3.0)}
+SMC_K = 3
+
+
+def smc_le(cs):
+    """porta do global-smc.js (analisa): só usa velas até i. Devolve (sinal da última vela, tendência, order block do sinal, último evento)"""
+    n = len(cs)
+    SH, SL, obs, ev = [], [], [], []
+    tr, lastSH, lastSL, sig, zona = 0, None, None, 0, None
+    for i in range(n):
+        j = i - SMC_K
+        if j >= SMC_K:
+            isH = isL = True
+            for q in range(j - SMC_K, j + SMC_K + 1):
+                if q == j:
+                    continue
+                if cs[q][2] >= cs[j][2]:
+                    isH = False
+                if cs[q][3] <= cs[j][3]:
+                    isL = False
+            if isH:
+                lastSH = {'i': j, 'p': cs[j][2], 'br': False}
+                SH.append(lastSH)
+            if isL:
+                lastSL = {'i': j, 'p': cs[j][3], 'br': False}
+                SL.append(lastSL)
+        b = cs[i]
+        if lastSH and not lastSH['br'] and b[4] > lastSH['p']:
+            lastSH['br'] = True
+            ev.append({'t': 'CHoCH' if tr == -1 else 'BOS', 'd': 1, 'i': i, 'p': lastSH['p']})
+            tr = 1
+            for u in range(i - 1, max(0, i - 25) - 1, -1):
+                if cs[u][4] < cs[u][1]:
+                    obs.append({'d': 1, 'h': cs[u][2], 'l': cs[u][3], 'i0': u, 'i': i, 'viva': True, 'tocou': False})
+                    break
+        if lastSL and not lastSL['br'] and b[4] < lastSL['p']:
+            lastSL['br'] = True
+            ev.append({'t': 'CHoCH' if tr == 1 else 'BOS', 'd': -1, 'i': i, 'p': lastSL['p']})
+            tr = -1
+            for w in range(i - 1, max(0, i - 25) - 1, -1):
+                if cs[w][4] > cs[w][1]:
+                    obs.append({'d': -1, 'h': cs[w][2], 'l': cs[w][3], 'i0': w, 'i': i, 'viva': True, 'tocou': False})
+                    break
+        sig, zona = 0, None
+        for z in reversed(obs[-8:]):
+            if not z['viva'] or z['i'] >= i:
+                continue
+            if z['d'] > 0:
+                if b[4] < z['l']:
+                    z['viva'] = False
+                    continue
+                if not z['tocou'] and b[3] <= z['h']:
+                    z['tocou'] = True
+                    if tr == 1 and b[4] > z['l']:
+                        sig, zona = 1, z
+            else:
+                if b[4] > z['h']:
+                    z['viva'] = False
+                    continue
+                if not z['tocou'] and b[2] >= z['l']:
+                    z['tocou'] = True
+                    if tr == -1 and b[4] < z['h']:
+                        sig, zona = -1, z
+    return sig, tr, zona, (ev[-1] if ev else None)
+
+
+def smc_diario(s):
+    D = fechadas(list(VELAS.get((s, 86400)) or []), 86400)
+    if len(D) < 21:
+        return 0
+    e = ema([c[4] for c in D], 20)
+    return 1 if D[-1][4] > e[-1] else -1
+
+
+def e_smc(cs, x, s, agora, px, g=300):
+    out = {'leit': [], 'fase': '', 'nota': 0, 'gat': None}
+    if len(cs) < 80:
+        out['fase'] = 'juntando velas (%d de 80)' % len(cs)
+        return out
+    sig, tr, z, ev = smc_le(cs[-300:])
+    H = fechadas(list(VELAS.get((s, 3600)) or []), 3600)
+    a1h = atr(H, 14) if len(H) > 20 else 0
+    dia = smc_diario(s)
+    usa_dia = int(x.get('dia') if x.get('dia') is not None else 1)
+    out['leit'] = [['Estrutura (BOS)', 'u' if tr > 0 else 'd' if tr < 0 else 'n', ''], ['Diário (EMA 20)', 'u' if dia > 0 else 'd' if dia < 0 else 'n', ''],
+                   ['Reteste do order block', 'u' if sig > 0 else 'd' if sig < 0 else 'n', '']]
+    out['votos'] = [sum(1 for v in (tr, dia, sig) if v > 0), sum(1 for v in (tr, dia, sig) if v < 0)]
+    out['nota'] = int(100 * max(out['votos']) / 3.0)
+    lado = {1: 'ALTA', -1: 'BAIXA'}
+    if not sig:
+        out['fase'] = 'estrutura de %s%s · esperando o preço voltar ao order block' % (lado.get(tr, 'lado nenhum'), (' · diário de ' + lado[dia]) if dia else '')
+        return out
+    if usa_dia and dia and sig != dia:
+        out['fase'] = 'reteste do order block de %s, mas o diário está de %s: fica de fora' % (lado[sig], lado[dia])
+        return out
+    if usa_dia and not dia:
+        out['fase'] = 'reteste do order block, mas ainda sem o diário (juntando velas)'
+        return out
+    if not a1h > 0:
+        out['fase'] = 'reteste do order block, mas sem o ATR de 1 h ainda'
+        return out
+    a1, a2 = SMC_SX.get(x.get('sx') or 'a12', SMC_SX['a12'])
+    p = cs[-1][4]
+    stop, alvo = (p - a1 * a1h, p + a2 * a1h) if sig > 0 else (p + a1 * a1h, p - a2 * a1h)
+    tags = ['%s %s' % ((ev or {}).get('t') or 'BOS', '↑' if sig > 0 else '↓'), 'reteste do OB de %s' % ('demanda' if sig > 0 else 'oferta')]
+    if usa_dia:
+        tags.append('diário a favor')
+    out['gat'] = {'dir': 'u' if sig > 0 else 'd', 'alvo': alvo, 'stop': stop, 'tag': 'SMC', 'tv': cs[-1][0], 'sid': 'smc%d' % int(cs[-1][0]),
+                  'mot': 'SMC: %s · stop %g× e alvo %g× o ATR de 1 h' % (' · '.join(tags), a1, a2), 'tags': tags, 'ob': [z['h'], z['l']] if z else None, 'atr': a1h}
+    out['fase'] = 'sinal: ' + out['gat']['mot']
+    return out
+
+
+ESTR = {'ouro': e_ouro, 'cripto': e_cripto, 'titan': e_titan, 'orion': e_orion, 'atlas': e_atlas, 'fenix': e_fenix, 'smc': e_smc}
 CASAS = {'frxXAUUSD': 2, 'frxXAGUSD': 3, 'frxXPTUSD': 2, 'frxXPDUSD': 2, 'cryBTCUSD': 1, 'cryETHUSD': 2, 'frxEURUSD': 5}
 
 
@@ -975,10 +1094,69 @@ class NuvemGlobal(object):
                 except Exception:
                     pass
 
+    def smc_scan(self):   # SINAIS-SMC-V1: os sinais do Alpha Sinais SMC (iguais para todos), com o resultado de cada um
+        agora = time.time()
+        if agora - getattr(self, '_smc_t', 0) < 3:
+            return
+        self._smc_t = agora
+        if agora - getattr(self, '_smc_p', 0) > 50:   # mantém as velas desses mercados chegando mesmo sem ninguém ligado
+            self._smc_p = agora
+            for s in SMC_MKS:
+                for g in (300, 3600, 86400):
+                    self.pede(s, g)
+        L = self.kv.jget(P + 'smc:sin', []) or []
+        mud = False
+        for o in L:   # acompanha os sinais em andamento
+            if o.get('st') != 'aberto':
+                continue
+            q = (ULT.get(o['sym']) or (0, 0))[1]
+            if not q:
+                continue
+            d, ris = o['dir'], abs(o['ent'] - o['sl']) or 1e-9
+            o['mx'] = max(float(o.get('mx') or 0), (q - o['ent']) * d / ris)
+            if (d > 0 and q >= o['tp']) or (d < 0 and q <= o['tp']):
+                o.update({'st': 'alvo', 'fim': int(agora), 'res': round(abs(o['tp'] - o['ent']) / ris, 2), 'px': q})
+            elif (d > 0 and q <= o['sl']) or (d < 0 and q >= o['sl']):
+                o.update({'st': 'stop', 'fim': int(agora), 'res': -1.0, 'px': q})
+            elif agora - o['t'] > 72 * 3600:
+                o.update({'st': 'expirou', 'fim': int(agora), 'res': round((q - o['ent']) * d / ris, 2), 'px': q})
+            else:
+                continue
+            mud = True
+        ult = self.kv.jget(P + 'smc:ult', {}) or {}
+        for s in SMC_MKS:
+            if not aberto(s):
+                continue
+            cs = fechadas(list(VELAS.get((s, 300)) or []), 300, agora)
+            if len(cs) < 80 or ult.get(s) == cs[-1][0] or agora - (cs[-1][0] + 300) > 150:
+                continue
+            ult[s] = cs[-1][0]
+            try:
+                R = e_smc(cs, {'dia': 1, 'sx': 'a12'}, s, agora, None, 300)
+            except Exception as e:
+                log('smc', s, str(e)[:120])
+                continue
+            q = R.get('gat')
+            if not q:
+                continue
+            d = 1 if q['dir'] == 'u' else -1
+            L.insert(0, {'id': '%s:%d' % (s, cs[-1][0]), 'sym': s, 'nome': NOME.get(s, s), 'dir': d, 't': int(cs[-1][0] + 300), 'ent': cs[-1][4],
+                         'sl': round(q['stop'], 6), 'tp': round(q['alvo'], 6), 'atr': round(q.get('atr') or 0, 6), 'tags': q.get('tags') or [], 'ob': q.get('ob'),
+                         'st': 'aberto', 'mx': 0.0})
+            mud = True
+            log('SMC sinal', NOME.get(s, s), 'ALTA' if d > 0 else 'BAIXA', cs[-1][4])
+        self.kv.jset(P + 'smc:ult', ult)
+        if mud:
+            self.kv.jset(P + 'smc:sin', [o for o in L if agora - o['t'] < 86400 * 45][:600])
+
     def vigia(self):
         while not EST['pausa'] and self.pid == os.getpid():
             try:
                 if self.sou_lider():
+                    try:
+                        self.smc_scan()   # SINAIS-SMC-V1
+                    except Exception as e_:
+                        log('smc_scan', str(e_)[:120])
                     for ch in self.lista():
                         conta, rb = ch.split(':', 1)
                         t = self.trab.get(ch)
@@ -1574,8 +1752,7 @@ def register_nuvem_global(app):
             if nv.pid == os.getpid() or time.time() - getattr(nv, '_chk', 0) < 10:
                 return
             nv._chk = time.time()
-            if nv.lista() or nv.pedidos():
-                nv.garante()
+            nv.garante()   # SINAIS-SMC-V1: os sinais do Alpha Sinais SMC rodam sempre
         except Exception:
             pass
 
@@ -1641,6 +1818,8 @@ def register_nuvem_global(app):
         elif rb == 'fenix':
             o.update(base=one('base', ('mm50', 'mm50200', 'nuvem'), 'mm50'), zonas=lst('zonas', ZONAS, ['50', '618']), gat=one('gat', ('forca', 'mm9', 'ambos'), 'ambos'),
                      alvo=one('alvo', ('topo', '1272'), 'topo'))
+        elif rb == 'smc':   # SINAIS-SMC-V1
+            o.update(dia=int(x.get('dia')) if x.get('dia') in (0, 1, '0', '1') else 1, sx=one('sx', tuple(SMC_SX), 'a12'))
         mks = [CURTO.get(m, m) for m in (x.get('mks') or R['pad'])]
         ok = [CURTO[m] for m in R['mks']]
         o['mks'] = [m for m in mks if m in ok][:7] or [CURTO[m] for m in R['pad']]
@@ -1652,6 +1831,28 @@ def register_nuvem_global(app):
         if str(u0.get('parado') or '').split(' · ', 1)[-1].startswith(('META BATIDA', 'PERDA MÁXIMA', 'PAROU', 'SUA SESSÃO', 'TRAVA')):
             return False
         return True   # V1.2: a sessão só termina na meta, no limite, na trava ou no botão Nova sessão
+
+    @app.route('/api/sinais-smc/lista', methods=['GET'])   # SINAIS-SMC-V1: sinais do Alpha Sinais SMC + placar real dos últimos 30 dias
+    def _smc_lista():
+        try:
+            if nv.pid != os.getpid():
+                nv.garante()
+        except Exception:
+            pass
+        L = nv.kv.jget(P + 'smc:sin', []) or []
+        ag = time.time()
+        F = [o for o in L if o.get('st') != 'aberto' and ag - o['t'] < 30 * 86400]
+
+        def pl(M):
+            w = len([o for o in M if o['st'] == 'alvo'])
+            n = len(M)
+            return {'n': n, 'w': w, 'l': len([o for o in M if o['st'] == 'stop']), 'e': len([o for o in M if o['st'] == 'expirou']),
+                    'acerto': round(100.0 * w / n, 1) if n else None, 'R': round(sum(float(o.get('res') or 0) for o in M), 2)}
+        por = {s: pl([o for o in F if o['sym'] == s]) for s in SMC_MKS}
+        pxs = nv.kv.jget(P + 'px', {}) or {}
+        return jsonify({'ok': True, 'versao': VERSAO, 'agora': ag, 'sinais': L[:60], 'placar': pl(F), 'por': por, 'mks': SMC_MKS,
+                        'nomes': {s: NOME.get(s, s) for s in SMC_MKS}, 'px': {s: v[1] for s, v in pxs.items() if s in SMC_MKS},
+                        'motor': ag - float(nv.kv.get(K_MOTOR) or 0) < 60, 'desde': min([o['t'] for o in L] or [int(ag)])})
 
     @app.route('/api/nuvem-global/ligar', methods=['POST'])
     def _glb_ligar():
