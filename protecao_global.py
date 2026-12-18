@@ -19,7 +19,7 @@ from datetime import datetime, timezone, timedelta
 
 from nuvem_digitos import KV, Conexao, contas_do_token
 
-VERSAO = 'PROTECAO-LUCRO-V1.2'  # V1.2 TRAVA-PCT-V1: travar lucro em % do lucro alvo ·  # V1.1 PROTECAO-PCT-V1: regra em % (garante X% do maior lucro)
+VERSAO = 'PROTECAO-LUCRO-V1.3'  # V1.3 SEGURAR-V1: segurar o lucro de agora em UMA posição ·  # V1.2 TRAVA-PCT-V1: travar lucro em % do lucro alvo ·  # V1.1 PROTECAO-PCT-V1: regra em % (garante X% do maior lucro)
 BRT = timezone(timedelta(hours=-3))
 HOST = '%s:%d' % (socket.gethostname(), os.getpid())
 K_LISTA = 'prot:lista'
@@ -158,6 +158,7 @@ class Protecao(object):
                     break
                 rg = u.get('regras') or {}
                 agora = time.time()
+                seg = self.kv.jget('prot:seg:' + conta) or {}   # SEGURAR-V1: piso escolhido na mão, por posição
                 try:
                     if agora - ult_pf > PORTF:
                         ult_pf = agora
@@ -176,6 +177,14 @@ class Protecao(object):
                         for cid in list(pos):
                             if cid not in vistos and agora - pos[cid]['t'] > 30:
                                 pos.pop(cid, None)          # fechou por outro motivo (alvo, stop, na mão)
+                        sg0 = self.kv.jget('prot:seg:' + conta) or {}   # SEGURAR-V1: limpa o que já fechou
+                        sg1 = {k: v for k, v in sg0.items() if k in vistos}
+                        if sg1 != sg0:
+                            self.kv.jset('prot:seg:' + conta, sg1, ex=86400 * 3)
+                        if u.get('so_seg') and not sg1:
+                            u['ligado'], u['parado'] = False, ''
+                            self.salva(conta, u)
+                            break
                     for cid, p in list(pos.items()):
                         r = c.req({'proposal_open_contract': 1, 'contract_id': int(cid) if cid.isdigit() else cid}, 10)
                         q = r.get('proposal_open_contract') or {}
@@ -197,6 +206,16 @@ class Protecao(object):
                             if p['piso'] is None or novo - p['piso'] >= 0.5:
                                 self.ev(conta, '%s: piso subiu para %s (maior lucro %s)' % (nm(p['sym']), fm(novo), fm(p['mx'])))
                             p['piso'] = novo
+                        if seg.get(cid) is not None:   # SEGURAR-V1
+                            try:
+                                sg = r2(float(seg[cid]))
+                                if p['piso'] is None or sg > p['piso']:
+                                    if p.get('sg') != sg:
+                                        self.ev(conta, '🔒 %s: segurando %s (lucro agora %s)' % (nm(p['sym']), fm(sg), fm(pl)))
+                                    p['piso'] = sg
+                                p['sg'] = sg
+                            except Exception:
+                                pass
                         if p['piso'] is not None and pl <= p['piso']:
                             rs = c.req({'sell': int(cid) if cid.isdigit() else cid, 'price': 0}, 15)
                             if rs.get('error'):
@@ -281,8 +300,8 @@ def register_protecao(app):
         u = pr.cfg(conta)
         s = pr.kv.jget('prot:c:' + conta) or {}
         vivo = bool(s) and time.time() - float(s.get('t') or 0) < 15
-        return {'ok': True, 'versao': VERSAO, 'ligado': bool(u.get('ligado')), 'parado': u.get('parado') or '', 'tipo': u.get('tipo'),
-                'regras': u.get('regras') or {}, 'vivo': vivo, 'pos': (s.get('pos') or []) if vivo else [], 'log': (pr.kv.jget('prot:log:' + conta, []) or [])[:25]}
+        return {'ok': True, 'versao': VERSAO, 'ligado': bool(u.get('ligado')) and not u.get('so_seg'), 'parado': u.get('parado') or '', 'tipo': u.get('tipo'),
+                'seg': pr.kv.jget('prot:seg:' + conta) or {}, 'regras': u.get('regras') or {}, 'vivo': vivo, 'pos': (s.get('pos') or []) if vivo else [], 'log': (pr.kv.jget('prot:log:' + conta, []) or [])[:25]}
 
     @app.route('/api/protecao/ligar', methods=['POST'])
     def _pt_ligar():
@@ -296,9 +315,36 @@ def register_protecao(app):
             return jsonify({'ok': False, 'erro': 'escolha pelo menos uma proteção'}), 400
         conta = str(d['conta']).strip()
         u = pr.cfg(conta)
-        u.update({'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'regras': rg, 'ligado': True, 'parado': '', 't_lig': int(time.time())})
+        u.update({'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'regras': rg, 'ligado': True, 'parado': '', 't_lig': int(time.time()), 'so_seg': False})
         pr.salva(conta, u)
         pr.ev(conta, 'Proteção ligada na conta %s.' % (info['tipo'] or '').upper())
+        return jsonify(estado(conta))
+
+    @app.route('/api/protecao/segurar', methods=['POST'])   # SEGURAR-V1
+    def _pt_segurar():
+        pr.garante_vigia()
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        conta, cid = str(d['conta']).strip(), str(d.get('cid') or '').strip()
+        if not cid.isdigit():
+            return jsonify({'ok': False, 'erro': 'posição inválida'}), 400
+        sg = pr.kv.jget('prot:seg:' + conta) or {}
+        if d.get('piso') is None:
+            sg.pop(cid, None)
+            pr.ev(conta, '🔓 Soltou a posição %s (não segura mais o lucro).' % cid[-6:])
+        else:
+            pz = r2(num(d.get('piso'), 0, 1000000))
+            sg[cid] = pz
+        pr.kv.jset('prot:seg:' + conta, sg, ex=86400 * 3)
+        u = pr.cfg(conta)
+        if sg and not u.get('ligado'):
+            u.update({'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'regras': {}, 'ligado': True, 'so_seg': True, 'parado': '', 't_lig': int(time.time())})
+            pr.salva(conta, u)
+        elif u.get('ligado'):
+            u['tok'] = str(d['token']).strip()
+            pr.salva(conta, u)
         return jsonify(estado(conta))
 
     @app.route('/api/protecao/desligar', methods=['POST'])
@@ -311,6 +357,8 @@ def register_protecao(app):
         u = pr.cfg(conta)
         u['ligado'] = False
         u['parado'] = 'desligada por você'
+        if pr.kv.jget('prot:seg:' + conta):   # SEGURAR-V1: as posições seguradas continuam vigiadas
+            u.update({'ligado': True, 'so_seg': True, 'regras': {}})
         pr.salva(conta, u)
         pr.ev(conta, 'Proteção desligada por você.')
         return jsonify(estado(conta))
