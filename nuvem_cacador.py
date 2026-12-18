@@ -756,6 +756,8 @@ class NuvemCacador(object):
             return chg
         m = p['s']
         t = '🎯 padrão da vez: %s · %s → %s · esperando ele aparecer%s' % (p['mk'], nome_ctx(p['c']), TIPOS[p['t']][0], (' · recuperação %d' % int(s.get('seq') or 0)) if int(s.get('seq') or 0) else '')
+        if hit != '0' and not int(s.get('seq') or 0):   # CACADOR-CICLOS-V1
+            t += ' · entra depois de %s %s seguido(s) dele' % (hit[1:], 'LOSS' if hit[0] == 'l' else 'WIN')
         if u.get('fase') != t:
             u['fase'], chg = t, True
         if m not in novos:
