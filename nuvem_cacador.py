@@ -19,7 +19,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 
-VERSAO = 'NUVEM-CACADOR-V1.1'   # V1.1 CACADOR-TROCA-V2: cada LOSS conta para a troca, também no meio da recuperação (o gale segue no padrão novo)
+VERSAO = 'NUVEM-CACADOR-V1.2'   # V1.2 CACADOR-LAPIDADO-V1: rigor 'Lapidado' (base + condições até perto de 100%, testado fora da montagem) · V1.1 CACADOR-TROCA-V2: cada LOSS conta para a troca, também no meio da recuperação (o gale segue no padrão novo)
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
         '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
@@ -34,7 +34,8 @@ TIPOS = {'EVEN': ('PAR', 'pi', 'DIGITEVEN', None), 'ODD': ('ÍMPAR', 'pi', 'DIGI
          'RISE': ('SOBE', 'rf', 'CALL', None), 'FALL': ('DESCE', 'rf', 'PUT', None)}
 RIG = {'normal': {'nIn': 25, 'pIn': .60, 'nOut': 15, 'pOut': .57, 'nVivo': 8, 'pVivo': .56},
        'alto': {'nIn': 30, 'pIn': .62, 'nOut': 20, 'pOut': .58, 'nVivo': 10, 'pVivo': .57},
-       'max': {'nIn': 40, 'pIn': .64, 'nOut': 25, 'pOut': .60, 'nVivo': 15, 'pVivo': .58}}
+       'max': {'nIn': 40, 'pIn': .64, 'nOut': 25, 'pOut': .60, 'nVivo': 15, 'pVivo': .58},
+       'lap': {'nIn': 12, 'pIn': .75, 'nOut': 8, 'pOut': .62, 'nVivo': 8, 'pVivo': .60}}   # CACADOR-LAPIDADO-V1
 QUAR = 1800   # o padrão que perdeu N vezes fica 30 min fora
 CALMO = {'calmo': {'tr': 40, 'ac': 3, 'it': 20, 'pp': 2, 'pm': 3}, 'normal': {'tr': 50, 'ac': 2, 'it': 10, 'pp': 3, 'pm': 2},
          'rapido': {'tr': 60, 'ac': 1, 'it': 4, 'pp': 0, 'pm': 1}}
@@ -143,6 +144,8 @@ def _seq(t, nomes):
 
 def nome_ctx(c):
     """o padrão em português (igual ao que a pessoa monta no catalogador)"""
+    if '&' in c:   # CACADOR-LAPIDADO-V1
+        return ' + '.join(nome_ctx(x) for x in c.split('&'))
     k, t = c[0], c[1:]
     if k == 'P':
         return _seq(t, {'P': ('par', 'pares seguidos'), 'I': ('ímpar', 'ímpares seguidos')})
@@ -248,6 +251,11 @@ def analisa_mk(s):
         return
     cnt = conta_mk(dg, px)
     for r in list(EST['rigs']):
+        if r == 'lap':   # CACADOR-LAPIDADO-V1: lapida no máximo 1x por minuto por mercado
+            if time.time() - LAP_T.get(s, 0) > 60:
+                LAP_T[s] = time.time()
+                PADS[r][s] = pads_lap(s, dg, px)
+            continue
         PADS[r][s] = pads_rig(s, cnt, r)
 
 
@@ -266,7 +274,7 @@ def vivo_tick(s):
         for r in list(EST['rigs']):
             D = DV[r]
             for p in PADS[r][s]:
-                if p['c'] not in o:
+                if not tem(p['c'], o):
                     continue
                 rf = p['t'] in ('RISE', 'FALL')
                 if (k == 1) != rf or p['t'] not in a:
@@ -324,6 +332,111 @@ def poe_hist(s, times, prices, pip=None):
         m['px'] = [x[1] for x in T]
         m['dg'] = [dig(x[1], m['pip']) for x in T]
         m['hist'] = len(H)
+
+
+
+# ---------------- CACADOR-LAPIDADO-V1: padrões lapidados (base + condições até chegar perto de 100%) ----------------
+LAP_T = {}   # mercado -> última vez que lapidou (pesado: no máximo 1x por minuto)
+
+
+def tem(c, o):
+    """o padrão (simples ou lapidado 'base&extra&extra') está no contexto o?"""
+    if '&' not in c:
+        return c in o
+    return all(x in o for x in c.split('&'))
+
+
+def pads_lap(s, dg, px):
+    """monta na metade antiga (60%): pega os padrões de base com alguma vantagem e vai somando a condição que mais melhora
+    (último dígito, 2 dígitos, movimentos, sequência mais longa...) até 100% ou até não melhorar mais;
+    depois TESTA na metade nova (que ele não viu) e AO VIVO. Só fica o que continua acertando fora da montagem."""
+    E = RIG['lap']
+    a = len(dg)
+    h = int(math.floor(.6 * a))
+    fs, outs, occA, occB = {}, {}, {}, {}
+    for o in range(3, a - 2):
+        m = saida(dg, px, o)
+        if not m:
+            continue
+        cs = ctx(dg, px, o)
+        fs[o], outs[o] = set(cs), m
+        T = occA if o < h else occB
+        for c in cs:
+            T.setdefault(c, []).append(o)
+    cands = []
+    for c, L in occA.items():
+        if not (60 <= len(L) <= 1200):
+            continue
+        for t in TIPOS:
+            idx = [o for o in L if t in outs[o]]
+            n = len(idx)
+            if n < 60:
+                continue
+            w = sum(1 for o in idx if outs[o][t])
+            if w / float(n) >= .52:
+                cands.append((w / float(n), c, t, idx))
+    cands.sort(key=lambda x: -x[0])
+    R, vistos, agora, D = [], set(), time.time(), DV['lap']
+    for p0, c, t, cur in cands[:24]:
+        parts = [c]
+        for _ in range(3):
+            cnt = {}
+            for o in cur:
+                v = 1 if outs[o][t] else 0
+                for f in fs[o]:
+                    if f in parts:
+                        continue
+                    x = cnt.get(f)
+                    if x is None:
+                        x = cnt[f] = [0, 0]
+                    x[0] += 1
+                    x[1] += v
+            wc = sum(1 for o in cur if outs[o][t])
+            best, bsc = None, wil(wc, len(cur))
+            for f, (n, w) in cnt.items():
+                if n < E['nIn'] or n == len(cur):
+                    continue
+                sc = wil(w, n) + (0.02 if w == n else 0)
+                if sc > bsc + 0.005:
+                    best, bsc = f, sc
+            if not best:
+                break
+            parts.append(best)
+            cur = [o for o in cur if best in fs[o]]
+            if all(outs[o][t] for o in cur):
+                break
+        if len(parts) < 2:
+            continue
+        nA = len(cur)
+        wA = sum(1 for o in cur if outs[o][t])
+        pa = wA / float(nA) if nA else 0
+        if nA < E['nIn'] or pa < E['pIn']:
+            continue
+        cc = '&'.join(parts)
+        pid = s + '|' + cc + '|' + t
+        if pid in vistos:
+            continue
+        vistos.add(pid)
+        bL = [o for o in occB.get(c, []) if t in outs[o] and all(x in fs[o] for x in parts)]
+        nB = len(bL)
+        wB = sum(1 for o in bL if outs[o][t])
+        pb = wB / float(nB) if nB else 0
+        if nB < E['nOut'] or pb < E['pOut']:
+            continue
+        tv = D.get(pid)
+        if tv and tv['n'] >= E['nVivo'] and tv['w'] / float(tv['n']) < E['pVivo'] and agora - tv['desde'] > 1800:
+            tv = None
+        if not tv:
+            tv = D[pid] = {'n': 0, 'w': 0, 'sw': 0, 'sl': 0, 'desde': agora}
+        vp = tv['w'] / float(tv['n']) if tv['n'] else 0
+        st = ('pronto' if vp >= E['pVivo'] else 'reprovado') if tv['n'] >= E['nVivo'] else 'vivo'
+        if st == 'reprovado':
+            continue
+        sc = wil(wA + wB + tv['w'], nA + nB + tv['n'])
+        R.append({'id': pid, 's': s, 'mk': NOME[s], 'c': cc, 't': t, 'pA': round(pa, 4), 'nA': nA, 'pB': round(pb, 4), 'nB': nB, 'st': st, 'sc': round(sc, 4),
+                  'lap': 1, 'base': c, 'p0': round(p0, 4)})
+    R.sort(key=lambda x: (0 if x['st'] == 'pronto' else 1, -x['sc']))
+    return R
 
 
 # ---------------- o robô ----------------
@@ -651,7 +764,7 @@ class NuvemCacador(object):
             dg, px = list(MK[m]['dg']), list(MK[m]['px'])
         if len(dg) < 4 or len(dg) != len(px):
             return chg
-        if p['c'] not in set(ctx(dg, px, len(dg) - 1)):
+        if not tem(p['c'], set(ctx(dg, px, len(dg) - 1))):
             return chg
         v = DV[rig].get(p['id']) or {}
         if minAc > 50 and not (v.get('n') and 100.0 * v['w'] / v['n'] >= minAc - 1e-9):
@@ -919,7 +1032,7 @@ def sinais(rig, ct, n=12, mks=None):
             if TIPOS[p['t']][1] not in ct:
                 continue
             v = DV[rig].get(p['id']) or {}
-            out.append(dict(p, nome=TIPOS[p['t']][0], pad=nome_ctx(p['c']), vn=int(v.get('n') or 0), vp=round(v['w'] / float(v['n']), 4) if v.get('n') else 0, ativo=p['c'] in cx))
+            out.append(dict(p, nome=TIPOS[p['t']][0], pad=nome_ctx(p['c']), vn=int(v.get('n') or 0), vp=round(v['w'] / float(v['n']), 4) if v.get('n') else 0, ativo=tem(p['c'], cx)))
     out.sort(key=lambda x: (0 if x['st'] == 'pronto' else 1, -x.get('sc', 0)))
     return out[:n], len(out)
 
@@ -1034,7 +1147,7 @@ def register_nuvem_cacador(app):
         EST['rigs'] = EST['rigs'] | set([u['rig']])
         nv.garante()
         nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 CAÇADOR LIGADO NA NUVEM · conta %s · entrada %s · meta %s · limite %s · rigor %s · troca depois de %d LOSS' % (
-            info['tipo'].upper(), w2(stake), w2(meta), w2(stop), {'normal': 'Normal', 'alto': 'Alto', 'max': 'Máximo'}[u['rig']], u['troca'])})
+            info['tipo'].upper(), w2(stake), w2(meta), w2(stop), {'normal': 'Normal', 'alto': 'Alto', 'max': 'Máximo', 'lap': 'Lapidado'}.get(u['rig'], u['rig']), u['troca'])})
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-cacador/desligar', methods=['POST'])
@@ -1082,6 +1195,8 @@ def register_nuvem_cacador(app):
         if u:
             u['ligado'] = nv.ligado(conta)
         rig = (u or {}).get('rig') or (d.get('rig') if d.get('rig') in RIG else 'alto')
+        if rig == 'lap' and 'lap' not in EST['rigs']:   # CACADOR-LAPIDADO-V1: a página já mostra os lapidados antes de ligar
+            EST['rigs'] = EST['rigs'] | set(['lap'])
         ct = (u or {}).get('ct') or ['pi', 'ou', 'rf']
         sg, tot = sinais(rig, ct, 12, (u or {}).get('mks') or ([m for m in (d.get('mks') or []) if m in MERC] or None))
         mt = float(nv.kv.get(K_MOTOR) or 0)
