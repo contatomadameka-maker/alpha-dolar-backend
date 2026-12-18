@@ -19,7 +19,8 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 
-VERSAO = 'NUVEM-CACADOR-V1.2'   # V1.2 CACADOR-LAPIDADO-V1: rigor 'Lapidado' (base + condições até perto de 100%, testado fora da montagem) · V1.1 CACADOR-TROCA-V2: cada LOSS conta para a troca, também no meio da recuperação (o gale segue no padrão novo)
+VERSAO = 'NUVEM-CACADOR-V2.0'   # V2.0 CACADOR-V2: busca curta com muita amostra, entra depois de N LOSS pelo catálogo, quente agora, minhas estratégias do Prisma, lapidado monta sequências igual ao Prisma
+_V1 = 'NUVEM-CACADOR-V1.2'   # V1.2 CACADOR-LAPIDADO-V1: rigor 'Lapidado' (base + condições até perto de 100%, testado fora da montagem) · V1.1 CACADOR-TROCA-V2: cada LOSS conta para a troca, também no meio da recuperação (o gale segue no padrão novo)
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
         '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
@@ -35,7 +36,12 @@ TIPOS = {'EVEN': ('PAR', 'pi', 'DIGITEVEN', None), 'ODD': ('ÍMPAR', 'pi', 'DIGI
 RIG = {'normal': {'nIn': 25, 'pIn': .60, 'nOut': 15, 'pOut': .57, 'nVivo': 8, 'pVivo': .56},
        'alto': {'nIn': 30, 'pIn': .62, 'nOut': 20, 'pOut': .58, 'nVivo': 10, 'pVivo': .57},
        'max': {'nIn': 40, 'pIn': .64, 'nOut': 25, 'pOut': .60, 'nVivo': 15, 'pVivo': .58},
-       'lap': {'nIn': 12, 'pIn': .75, 'nOut': 8, 'pOut': .62, 'nVivo': 8, 'pVivo': .60}}   # CACADOR-LAPIDADO-V1
+       'lap': {'nIn': 30, 'pIn': .64, 'nOut': 15, 'pOut': .56, 'nVivo': 8, 'pVivo': .56},   # CACADOR-V2: o lapidado agora monta sequências tick a tick (igual ao Prisma)
+       'c100': {'nIn': 55, 'pIn': .555, 'nOut': 30, 'pOut': .53, 'nVivo': 10, 'pVivo': .55, 'amin': 100, 'curto': 4},   # CACADOR-V2: só padrões curtos (até 4 condições) com muita amostra
+       'c150': {'nIn': 83, 'pIn': .56, 'nOut': 45, 'pOut': .54, 'nVivo': 10, 'pVivo': .55, 'amin': 150, 'curto': 4},
+       'c200': {'nIn': 110, 'pIn': .58, 'nOut': 60, 'pOut': .555, 'nVivo': 10, 'pVivo': .55, 'amin': 200, 'curto': 4},
+       'u': {'nIn': 0, 'pIn': 0, 'nOut': 0, 'pOut': 0, 'nVivo': 0, 'pVivo': 0}}   # CACADOR-V2: as estratégias da pessoa (montadas no Prisma)
+RIGS_OK = ('normal', 'alto', 'max', 'lap', 'c100', 'c150', 'c200')
 QUAR = 1800   # o padrão que perdeu N vezes fica 30 min fora
 CALMO = {'calmo': {'tr': 40, 'ac': 3, 'it': 20, 'pp': 2, 'pm': 3}, 'normal': {'tr': 50, 'ac': 2, 'it': 10, 'pp': 3, 'pm': 2},
          'rapido': {'tr': 60, 'ac': 1, 'it': 4, 'pp': 0, 'pm': 1}}
@@ -144,6 +150,9 @@ def _seq(t, nomes):
 
 def nome_ctx(c):
     """o padrão em português (igual ao que a pessoa monta no catalogador)"""
+    if c[:1] == 'U':   # CACADOR-V2: sequência tick a tick (igual ao Prisma)
+        q, esp = u_parse(c)
+        return ' · '.join(TOKN.get(x, 'dígito ' + x) for x in q) + (' · espera %d tick(s)' % esp if esp else '')
     if '&' in c:   # CACADOR-LAPIDADO-V1
         return ' + '.join(nome_ctx(x) for x in c.split('&'))
     k, t = c[0], c[1:]
@@ -211,6 +220,8 @@ def pads_rig(s, cnt, rig):
     R, agora = [], time.time()
     D = DV[rig]
     for c, n in g.items():
+        if E.get('curto') and (c[0] == 'M' or nconds(c) > E['curto']):   # CACADOR-V2
+            continue
         a = y.get(c) or {'n': 0}
         for o in ('EVEN', 'ODD', 'OVER', 'UNDER', 'RISE', 'FALL'):
             EST['testados'] += 1
@@ -225,6 +236,8 @@ def pads_rig(s, cnt, rig):
             pb = (a.get(o, 0) / float(sB)) if sB else 0
             if sB < E['nOut'] or pb < E['pOut']:
                 continue
+            if E.get('amin') and i + sB < E['amin']:   # CACADOR-V2
+                continue
             pid = s + '|' + c + '|' + o
             t = D.get(pid)
             if t and t['n'] >= E['nVivo'] and t['w'] / float(t['n']) < E['pVivo'] and agora - t['desde'] > 1800:
@@ -236,7 +249,7 @@ def pads_rig(s, cnt, rig):
             if st == 'reprovado':
                 continue
             sc = wil(n.get(o, 0) + a.get(o, 0) + t['w'], i + sB + t['n'])   # CACADOR: nota = acerto mínimo provável (catálogo + ao vivo)
-            R.append({'id': pid, 's': s, 'mk': NOME[s], 'c': c, 't': o, 'pA': round(pa, 4), 'nA': i, 'pB': round(pb, 4), 'nB': sB, 'st': st, 'sc': round(sc, 4)})
+            R.append({'id': pid, 's': s, 'mk': NOME[s], 'c': c, 't': o, 'pA': round(pa, 4), 'nA': i, 'pB': round(pb, 4), 'nB': sB, 'st': st, 'sc': round(sc, 4), 'rg': rig})
     R.sort(key=lambda x: (0 if x['st'] == 'pronto' else 1, -x['sc']))
     return R
 
@@ -250,13 +263,22 @@ def analisa_mk(s):
             PADS[r][s] = []
         return
     cnt = conta_mk(dg, px)
+    T, CX = None, {}
     for r in list(EST['rigs']):
-        if r == 'lap':   # CACADOR-LAPIDADO-V1: lapida no máximo 1x por minuto por mercado
+        if r == 'lap':   # CACADOR-V2: o lapidado monta sequências tick a tick, no máximo 1x por minuto por mercado
             if time.time() - LAP_T.get(s, 0) > 60:
                 LAP_T[s] = time.time()
-                PADS[r][s] = pads_lap(s, dg, px)
+                T = T or toks(dg, px)
+                PADS[r][s] = pads_lap2(s, dg, px, T)
+                auto_h(dg, px, PADS[r][s], T, CX)
+            continue
+        if r == 'u':   # CACADOR-V2: as estratégias que a pessoa montou no Prisma
+            T = T or toks(dg, px)
+            PADS[r][s] = pads_u(s, dg, px, T)
+            auto_h(dg, px, PADS[r][s], T, CX)
             continue
         PADS[r][s] = pads_rig(s, cnt, r)
+        auto_h(dg, px, PADS[r][s], None, CX)
 
 
 def vivo_tick(s):
@@ -274,7 +296,7 @@ def vivo_tick(s):
         for r in list(EST['rigs']):
             D = DV[r]
             for p in PADS[r][s]:
-                if not tem(p['c'], o):
+                if not ativo(p, dg, px, idx, o):   # CACADOR-V2
                     continue
                 rf = p['t'] in ('RISE', 'FALL')
                 if (k == 1) != rf or p['t'] not in a:
@@ -288,6 +310,7 @@ def vivo_tick(s):
                     v['sw'], v['sl'] = v.get('sw', 0) + 1, 0
                 else:
                     v['sl'], v['sw'] = v.get('sl', 0) + 1, 0
+                v['r'] = (str(v.get('r') or '') + ('1' if a[p['t']] else '0'))[-20:]   # CACADOR-V2: as últimas 20 aparições ao vivo
 
 
 def poe_tick(s, ep, q, pip=None):
@@ -344,6 +367,328 @@ def tem(c, o):
     if '&' not in c:
         return c in o
     return all(x in o for x in c.split('&'))
+
+
+# ---------------- CACADOR-V2 ----------------
+TOKS = 'PIABSD0123456789'
+TOKN = {'P': 'par', 'I': 'ímpar', 'A': 'acima', 'B': 'abaixo', 'S': 'subiu', 'D': 'desceu'}
+ESTS = {}   # estratégias da pessoa (do Prisma) que algum robô/página está usando: chave -> {c, t, mk, nome, ate}
+
+
+def nconds(c):
+    """quantas condições o padrão tem (para a busca curta)"""
+    k, t = c[0], c[1:]
+    if k in ('P', 'A', 'R'):
+        return len(t)
+    if k == 'D':
+        return 1
+    if k == 'E':
+        return 2
+    return 9
+
+
+def u_parse(c):
+    q, esp = c[1:], 0
+    if '~' in q:
+        q, e = q.split('~', 1)
+        try:
+            esp = int(e)
+        except Exception:
+            esp = 0
+    return q, esp
+
+
+def toks(dg, px):
+    """o que cada tick é, nos símbolos do Prisma: P/I, A/B, o dígito e S/D (subiu/desceu)"""
+    T = []
+    for i, d in enumerate(dg):
+        s = set(('P' if d % 2 == 0 else 'I', 'A' if d >= 5 else 'B', str(d)))
+        if i >= 1:
+            r = px[i] - px[i - 1]
+            if r > 0:
+                s.add('S')
+            elif r < 0:
+                s.add('D')
+        T.append(s)
+    return T
+
+
+def _casa1(tok, dg, px, i):
+    if i < 0 or i >= len(dg):
+        return False
+    if tok in ('S', 'D'):
+        if i < 1:
+            return False
+        r = px[i] - px[i - 1]
+        return r > 0 if tok == 'S' else r < 0
+    d = dg[i]
+    return d % 2 == 0 if tok == 'P' else d % 2 == 1 if tok == 'I' else d >= 5 if tok == 'A' else d <= 4 if tok == 'B' else d == int(tok)
+
+
+def bate_u(c, dg, px, n, T=None):
+    """a sequência (do mais antigo ao mais novo) terminou no tick n - espera, e a decisão é no tick n (igual ao Prisma)"""
+    q, esp = u_parse(c)
+    fim = n - esp
+    k = len(q)
+    if fim - k + 1 < 0 or not k:
+        return False
+    if T is not None:
+        for j in range(k):
+            if q[j] not in T[fim - k + 1 + j]:
+                return False
+        return True
+    for j in range(k):
+        if not _casa1(q[j], dg, px, fim - k + 1 + j):
+            return False
+    return True
+
+
+def ativo(p, dg, px, n, o=None):
+    """o padrão apareceu agora (decisão no tick n)?"""
+    c = p['c']
+    if c[:1] == 'U':
+        return bate_u(c, dg, px, n)
+    if o is None:
+        o = set(ctx(dg, px, n))
+    return tem(c, o)
+
+
+def quente(v):
+    """acerto nas últimas aparições ao vivo (0 se ainda não tem 10)"""
+    r = str((v or {}).get('r') or '')
+    if len(r) < 10:
+        return 0
+    return round(100.0 * r.count('1') / len(r))
+
+
+def auto_h(dg, px, L, T, CX=None):
+    """CACADOR-V2: no catálogo, como o padrão foi depois de 1 LOSS e depois de 2 LOSS seguidos dele.
+    Se entrar depois do LOSS foi claramente melhor (com amostra), marca h = 1 ou 2."""
+    if not L:
+        return
+    simples, outros = {}, []
+    for p in L:
+        if p['c'][:1] == 'U' or '&' in p['c']:
+            outros.append(p)
+        else:
+            simples.setdefault(p['c'], []).append(p)
+    H = {p['id']: [] for p in L}
+    a = len(dg)
+    CX = {} if CX is None else CX
+    for o in range(6, a - 2):
+        x = CX.get(o)
+        if x is None:
+            m = saida(dg, px, o)
+            x = CX[o] = (m, ctx(dg, px, o) if m else None)
+        m = x[0]
+        if not m:
+            continue
+        if simples:
+            for c in x[1]:
+                for p in simples.get(c, ()):
+                    if p['t'] in m:
+                        H[p['id']].append(1 if m[p['t']] else 0)
+        if outros:
+            cs = None
+            for p in outros:
+                if p['t'] not in m:
+                    continue
+                if p['c'][:1] == 'U':
+                    ok = bate_u(p['c'], dg, px, o, T)
+                else:
+                    cs = cs or set(x[1])
+                    ok = tem(p['c'], cs)
+                if ok:
+                    H[p['id']].append(1 if m[p['t']] else 0)
+    for p in L:
+        h = H[p['id']]
+        n0 = len(h)
+        if n0 < 20:
+            p['h'], p['p1'], p['n1'], p['p2'], p['n2'] = 0, 0, 0, 0, 0
+            continue
+        p0 = sum(h) / float(n0)
+        n1 = w1 = n2 = w2_ = 0
+        for i in range(1, n0):
+            if h[i - 1] == 0:
+                n1 += 1
+                w1 += h[i]
+                if i >= 2 and h[i - 2] == 0:
+                    n2 += 1
+                    w2_ += h[i]
+        p1 = w1 / float(n1) if n1 else 0
+        p2 = w2_ / float(n2) if n2 else 0
+        hh = 0
+        if n2 >= 25 and p2 >= p0 + .03 and p2 >= p1:
+            hh = 2
+        elif n1 >= 40 and p1 >= p0 + .03:
+            hh = 1
+        p['h'], p['p0'], p['p1'], p['n1'], p['p2'], p['n2'] = hh, round(p0, 4), round(p1, 4), n1, round(p2, 4), n2
+
+
+def pads_u(s, dg, px, T):
+    """CACADOR-V2: as estratégias que a pessoa montou no Prisma, com o catálogo deste mercado (60% / 40%) e o ao vivo"""
+    agora, D = time.time(), DV['u']
+    for k in [k for k, e in ESTS.items() if e['ate'] < agora]:
+        ESTS.pop(k, None)
+    a = len(dg)
+    h = int(math.floor(.6 * a))
+    R, vistos = [], set()
+    for e in list(ESTS.values()):
+        if e['mk'] not in ('todos', s):
+            continue
+        c, t = e['c'], e['t']
+        pid = s + '|' + c + '|' + t
+        if pid in vistos:
+            continue
+        vistos.add(pid)
+        nA = wA = nB = wB = 0
+        for o in range(6, a - 2):
+            if not bate_u(c, dg, px, o, T):
+                continue
+            m = saida(dg, px, o)
+            if not m or t not in m:
+                continue
+            if o < h:
+                nA += 1
+                wA += 1 if m[t] else 0
+            else:
+                nB += 1
+                wB += 1 if m[t] else 0
+        tv = D.get(pid)
+        if not tv:
+            tv = D[pid] = {'n': 0, 'w': 0, 'sw': 0, 'sl': 0, 'desde': agora}
+        sc = wil(wA + wB + tv['w'], nA + nB + tv['n'])
+        R.append({'id': pid, 's': s, 'mk': NOME[s], 'c': c, 't': t, 'pA': round(wA / float(nA), 4) if nA else 0, 'nA': nA,
+                  'pB': round(wB / float(nB), 4) if nB else 0, 'nB': nB, 'st': 'pronto', 'sc': round(sc, 4), 'rg': 'u', 'u': 1,
+                  'k': c + '|' + t, 'nome_u': e['nome'], 'q': list(u_parse(c)[0])})
+    R.sort(key=lambda x: -x['sc'])
+    return R
+
+
+def pads_lap2(s, dg, px, T):
+    """CACADOR-V2: o lapidado monta sozinho sequências tick a tick igual às do Prisma (par, ímpar, acima, abaixo, subiu, desceu, dígito),
+    até 6 ticks. Monta na metade antiga (60%) escolhendo o tick que mais melhora o acerto mínimo provável (com pelo menos 30 aparições),
+    depois TESTA na metade nova (que ele não viu) e AO VIVO. Só fica o que continua acertando fora da montagem."""
+    E = RIG['lap']
+    a = len(dg)
+    h = int(math.floor(.6 * a))
+    outs = {}
+    for o in range(6, a - 2):
+        m = saida(dg, px, o)
+        if m:
+            outs[o] = m
+    oA = [o for o in outs if o < h]
+    oB = [o for o in outs if o >= h]
+
+    def nota(L):
+        N, W = {}, {}
+        for o in L:
+            for t, v in outs[o].items():
+                N[t] = N.get(t, 0) + 1
+                if v:
+                    W[t] = W.get(t, 0) + 1
+        best = None
+        for t, n in N.items():
+            if n >= E['nIn']:
+                sc = wil(W.get(t, 0), n)
+                if best is None or sc > best[0]:
+                    best = (sc, t, n, W.get(t, 0))
+        return best
+
+    beam = [((x,), [o for o in oA if x in T[o]]) for x in TOKS]
+    cand = {}
+    for prof in range(1, 7):
+        av = []
+        for q, L in beam:
+            if len(L) < E['nIn']:
+                continue
+            b = nota(L)
+            if not b:
+                continue
+            av.append((b[0], q, L))
+            if b[2] and b[3] / float(b[2]) >= E['pIn']:
+                cand[(q, b[1])] = (b[0], b[2], b[3])
+        if prof == 6 or not av:
+            break
+        av.sort(key=lambda x: -x[0])
+        beam = []
+        for sc, q, L in av[:36]:
+            k = len(q)
+            for x in TOKS:
+                L2 = [o for o in L if o - k >= 0 and x in T[o - k]]
+                if len(L2) >= E['nIn']:
+                    beam.append(((x,) + q, L2))
+    R, agora, D = [], time.time(), DV['lap']
+    for (q, t), (sc, nA, wA) in sorted(cand.items(), key=lambda kv: -kv[1][0])[:60]:
+        c = 'U' + ''.join(q)
+        nB = wB = 0
+        for o in oB:
+            if t in outs[o] and bate_u(c, dg, px, o, T):
+                nB += 1
+                wB += 1 if outs[o][t] else 0
+        pb = wB / float(nB) if nB else 0
+        if nB < E['nOut'] or pb < E['pOut']:
+            continue
+        pid = s + '|' + c + '|' + t
+        tv = D.get(pid)
+        if tv and tv['n'] >= E['nVivo'] and tv['w'] / float(tv['n']) < E['pVivo'] and agora - tv['desde'] > 1800:
+            tv = None
+        if not tv:
+            tv = D[pid] = {'n': 0, 'w': 0, 'sw': 0, 'sl': 0, 'desde': agora}
+        vp = tv['w'] / float(tv['n']) if tv['n'] else 0
+        st = ('pronto' if vp >= E['pVivo'] else 'reprovado') if tv['n'] >= E['nVivo'] else 'vivo'
+        if st == 'reprovado':
+            continue
+        R.append({'id': pid, 's': s, 'mk': NOME[s], 'c': c, 't': t, 'pA': round(wA / float(nA), 4), 'nA': nA, 'pB': round(pb, 4), 'nB': nB, 'st': st,
+                  'sc': round(wil(wA + wB + tv['w'], nA + nB + tv['n']), 4), 'lap': 2, 'rg': 'lap', 'q': list(q)})
+    R.sort(key=lambda x: (0 if x['st'] == 'pronto' else 1, -x['sc']))
+    return R[:15]
+
+
+def le_ests(L):
+    """as estratégias que vieram da página (formato do Prisma)"""
+    out = []
+    for e in (L if isinstance(L, list) else [])[:30]:
+        if not isinstance(e, dict):
+            continue
+        seq = [str(x) for x in (e.get('seq') or [])][:8]
+        ent = str(e.get('ent') or '')
+        if not seq or ent not in TIPOS or any(x not in TOKS or len(x) != 1 for x in seq):
+            continue
+        try:
+            esp = max(0, min(5, int(float(e.get('esp') or 0))))
+        except Exception:
+            esp = 0
+        mk = e.get('mk') if e.get('mk') in MERC else 'todos'
+        c = 'U' + ''.join(seq) + ('~%d' % esp if esp else '')
+        out.append({'k': c + '|' + ent, 'c': c, 't': ent, 'mk': mk, 'nome': str(e.get('nome') or 'minha estratégia')[:40]})
+    return out
+
+
+def poe_ests(L, seg=600):
+    agora = time.time()
+    for e in L or []:
+        ESTS[e['k'] + '@' + e['mk']] = {'c': e['c'], 't': e['t'], 'mk': e['mk'], 'nome': e['nome'], 'ate': agora + seg}
+    if len(ESTS) > 300:
+        for k in sorted(ESTS, key=lambda k: ESTS[k]['ate'])[:len(ESTS) - 300]:
+            ESTS.pop(k, None)
+
+
+def fila_de(rig, ct, mks, fonte, ests, quar=None, qt=0, manter=None):
+    """CACADOR-V2: os padrões prontos que o robô pode usar (catálogo e/ou minhas estratégias), já filtrados pelo 'quente agora'"""
+    quar = quar or {}
+    mks = mks or MERC
+    L = []
+    if fonte != 'u':
+        L += [p for m in MERC if m in mks for p in PADS[rig][m] if p['st'] == 'pronto' and TIPOS[p['t']][1] in ct and p['id'] not in quar]
+    if fonte != 'cat':
+        ok = {}
+        for e in ests or []:
+            ok.setdefault(e['k'], set()).add(e['mk'])
+        L += [p for m in MERC if m in mks for p in PADS['u'][m] if p.get('k') in ok and ('todos' in ok[p['k']] or m in ok[p['k']]) and p['id'] not in quar]
+    if qt:
+        L = [p for p in L if quente(DV[p.get('rg') or rig].get(p['id'])) >= (qt - 5 if p['id'] == manter else qt)]
+    return L
 
 
 def pads_lap(s, dg, px):
@@ -596,7 +941,11 @@ class NuvemCacador(object):
                     rigs = set()
                     for conta in self.lista():
                         if self.ligado(conta):
-                            rigs.add(self.cfg(conta).get('rig') or 'alto')
+                            _u = self.cfg(conta)
+                            rigs.add(_u.get('rig') or 'alto')
+                            if (_u.get('fonte') or 'cat') != 'cat':   # CACADOR-V2
+                                rigs.add('u')
+                                poe_ests(_u.get('ests') or [])
                             t = self.trab.get(conta)
                             if t is None or not t.is_alive():
                                 t = threading.Thread(target=self.trabalha, args=(conta,), daemon=True)
@@ -721,7 +1070,7 @@ class NuvemCacador(object):
                     vistos[m] = ep
                     if agora - MK[m]['tlt'] < 0.9:
                         novos.append(m)
-        prontos = sum(1 for m in MERC if m in (u.get('mks') or MERC) and any(p['st'] == 'pronto' and TIPOS[p['t']][1] in (u.get('ct') or []) for p in PADS[rig][m]))
+        prontos = len(set(p['s'] for p in self.fila(u)))   # CACADOR-V2
         u['acesos'] = prontos
         mud = False
         if not u.get('fase') or agora - float(u.get('tf') or 0) > 2:
@@ -751,6 +1100,8 @@ class NuvemCacador(object):
         chg = mud or bool(u.pop('_chg', None))
         if not p:
             t = '🔎 procurando o padrão da vez: nenhum padrão aprovado e confirmado ao vivo nos mercados e famílias escolhidos agora'
+            if int(u.get('qt') or 0):   # CACADOR-V2
+                t += ' (quente agora ligado: só entra padrão com %d%%+ nas últimas 20 aparições ao vivo)' % int(u['qt'])
             if u.get('fase') != t:
                 u['fase'], chg = t, True
             return chg
@@ -758,6 +1109,9 @@ class NuvemCacador(object):
         t = '🎯 padrão da vez: %s · %s → %s · esperando ele aparecer%s' % (p['mk'], nome_ctx(p['c']), TIPOS[p['t']][0], (' · recuperação %d' % int(s.get('seq') or 0)) if int(s.get('seq') or 0) else '')
         if hit != '0' and not int(s.get('seq') or 0):   # CACADOR-CICLOS-V1
             t += ' · entra depois de %s %s seguido(s) dele' % (hit[1:], 'LOSS' if hit[0] == 'l' else 'WIN')
+        hh = int(p.get('h') or 0) if (u.get('ah') and hit == '0') else 0   # CACADOR-V2: o catálogo mostrou que depois de LOSS ele acerta mais
+        if hh and not int(s.get('seq') or 0):
+            t += ' · pelo catálogo entra depois de %d LOSS dele (%d%% contra %d%% normal)' % (hh, round(100 * float(p.get('p%d' % hh) or 0)), round(100 * float(p.get('p0') or 0)))
         if u.get('fase') != t:
             u['fase'], chg = t, True
         if m not in novos:
@@ -766,9 +1120,9 @@ class NuvemCacador(object):
             dg, px = list(MK[m]['dg']), list(MK[m]['px'])
         if len(dg) < 4 or len(dg) != len(px):
             return chg
-        if not tem(p['c'], set(ctx(dg, px, len(dg) - 1))):
+        if not ativo(p, dg, px, len(dg) - 1):   # CACADOR-V2
             return chg
-        v = DV[rig].get(p['id']) or {}
+        v = DV[p.get('rg') or rig].get(p['id']) or {}
         if minAc > 50 and not (v.get('n') and 100.0 * v['w'] / v['n'] >= minAc - 1e-9):
             return chg
         if not int(s.get('seq') or 0) and hit != '0':
@@ -776,6 +1130,10 @@ class NuvemCacador(object):
             ser = int(v.get('sw' if hit[0] == 'w' else 'sl') or 0)
             desde = int(v.get('n') or 0) - int((u.get('hr') or {}).get(p['id'], -10 ** 9))
             if min(ser, desde) < q:
+                return chg
+        if hh and not int(s.get('seq') or 0):   # CACADOR-V2
+            desde = int(v.get('n') or 0) - int((u.get('hr') or {}).get(p['id'], -10 ** 9))
+            if min(int(v.get('sl') or 0), desde) < hh:
                 return chg
         if not self.confirma(u, p, dg, px, m):
             return chg
@@ -787,10 +1145,9 @@ class NuvemCacador(object):
         q = u.setdefault('quar', {})
         for k in [k for k, t in q.items() if t < agora]:
             q.pop(k, None)
-        mks, ct = u.get('mks') or MERC, u.get('ct') or ['pi', 'ou', 'rf']
-        L = [p for m in MERC if m in mks for p in PADS[rig][m] if p['st'] == 'pronto' and TIPOS[p['t']][1] in ct and p['id'] not in q]
-        ids = {p['id']: p for p in L}
         vz = u.get('vez')
+        L = self.fila(u, (vz or {}).get('id'))   # CACADOR-V2
+        ids = {p['id']: p for p in L}
         if vz and vz.get('id') in ids:
             nv_ = dict(ids[vz['id']])
             if nv_ != vz:
@@ -799,18 +1156,27 @@ class NuvemCacador(object):
         if vz and int(s.get('seq') or 0):   # no meio da recuperação continua no mesmo padrão (se ele só perdeu a aprovação; se bateu os LOSS, a troca já tirou ele)
             return vz
         if vz:
-            self.op_log(conta, {'t': int(agora), 'aviso': '🔄 O padrão da vez (%s · %s → %s) perdeu a aprovação ao vivo: procurando outro' % (vz['mk'], nome_ctx(vz['c']), TIPOS[vz['t']][0])})
+            _qt = int(u.get('qt') or 0)
+            _v = DV[vz.get('rg') or rig].get(vz['id']) or {}
+            if _qt and quente(_v) < _qt - 5 and any(p['id'] == vz['id'] for p in self.fila(dict(u, qt=0))):   # CACADOR-V2
+                self.op_log(conta, {'t': int(agora), 'aviso': '🧊 O padrão da vez (%s · %s → %s) esfriou: %s nas últimas %d aparições ao vivo · procurando um quente' % (vz['mk'], nome_ctx(vz['c']), TIPOS[vz['t']][0], str(_v.get('r') or '').count('1'), len(str(_v.get('r') or '')))})
+            else:
+                self.op_log(conta, {'t': int(agora), 'aviso': '🔄 O padrão da vez (%s · %s → %s) perdeu a aprovação ao vivo: procurando outro' % (vz['mk'], nome_ctx(vz['c']), TIPOS[vz['t']][0])})
             u['vez'], u['_chg'] = None, 1
         if not L:
             return None
         L.sort(key=lambda p: -p.get('sc', 0))
         p = dict(L[0])
-        dv = DV[rig].get(p['id']) or {}
+        dv = DV[p.get('rg') or rig].get(p['id']) or {}
         u['vez'], u['vez_l'], u['_chg'] = p, 0, 1
         self.op_log(conta, {'t': int(agora), 'aviso': '🎯 Padrão da vez: %s · %s → %s · catálogo %d%% em %d + %d%% em %d · ao vivo %s · nota %d%%' % (
             p['mk'], nome_ctx(p['c']), TIPOS[p['t']][0], round(p['pA'] * 100), p['nA'], round(p['pB'] * 100), p['nB'],
             ('%d%% em %d' % (round(100.0 * dv['w'] / dv['n']), dv['n'])) if dv.get('n') else '—', round(p.get('sc', 0) * 100))})
         return p
+
+    def fila(self, u, manter=None):   # CACADOR-V2
+        return fila_de(u.get('rig') or 'alto', u.get('ct') or ['pi', 'ou', 'rf'], u.get('mks') or MERC, u.get('fonte') or 'cat', u.get('ests') or [],
+                       u.get('quar') or {}, int(u.get('qt') or 0), manter)
 
     def confirma(self, u, p, dg, px, m):
         k = int(u.get('conf') or 0)
@@ -880,7 +1246,7 @@ class NuvemCacador(object):
             prm['barrier'] = bar
         prm[c.symkey] = p['s']
         u['ultOp'] = time.time()
-        u.setdefault('hr', {})[p['id']] = int((DV[u.get('rig') or 'alto'].get(p['id']) or {}).get('n') or 0)
+        u.setdefault('hr', {})[p['id']] = int((DV[p.get('rg') or u.get('rig') or 'alto'].get(p['id']) or {}).get('n') or 0)
         r = c.req({'buy': 1, 'price': st, 'parameters': prm}, 10)
         msg = ((r.get('error') or {}).get('message') or '')
         if r.get('error') and ('symbol' in msg.lower() or 'Properties not allowed' in msg or 'validation' in msg.lower()):
@@ -1021,6 +1387,30 @@ def zera_sess():
     return {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'seq': 0, 'perdaSeq': 0.0}
 
 
+def sinais2(rig, ct, n=14, mks=None, fonte='cat', ests=None, qt=0):   # CACADOR-V2: a fila que a página mostra (catálogo e/ou minhas estratégias)
+    out = []
+    ok = {}
+    for e in ests or []:
+        ok.setdefault(e['k'], set()).add(e['mk'])
+    for m in MERC:
+        if mks and m not in mks:
+            continue
+        with LK:
+            dg, px = list(MK[m]['dg']), list(MK[m]['px'])
+        cx = set(ctx(dg, px, len(dg) - 1)) if len(dg) >= 4 and len(dg) == len(px) else None
+        L = []
+        if fonte != 'u':
+            L += [p for p in PADS[rig][m] if TIPOS[p['t']][1] in ct]
+        if fonte != 'cat':
+            L += [p for p in PADS['u'][m] if p.get('k') in ok and ('todos' in ok[p['k']] or m in ok[p['k']])]
+        for p in L:
+            v = DV[p.get('rg') or rig].get(p['id']) or {}
+            out.append(dict(p, nome=TIPOS[p['t']][0], pad=nome_ctx(p['c']), vn=int(v.get('n') or 0), vp=round(v['w'] / float(v['n']), 4) if v.get('n') else 0,
+                            ativo=bool(cx is not None and ativo(p, dg, px, len(dg) - 1, cx)), qr=str(v.get('r') or ''), qq=quente(v), frio=bool(qt and p['st'] == 'pronto' and quente(v) < qt)))
+    out.sort(key=lambda x: (0 if (x['st'] == 'pronto' and not x['frio']) else 1, -x.get('sc', 0)))
+    return out[:n], len(out)
+
+
 def sinais(rig, ct, n=12, mks=None):
     """os padrões para a tela (igual à lista da página)"""
     out = []
@@ -1139,6 +1529,16 @@ def register_nuvem_cacador(app):
              'D': num(cf.get('D'), 0, 0, 100000), 'dgp': int(num(cf.get('dgp'), 0, 0, 100)) if int(num(cf.get('dgp'), 0, 0, 100)) in (30, 50, 70, 80) else 0, 'dgm': 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0, 'cm': cm, 'sess': zera_sess(), 'prox': 0, 'ultOp': 0, 'erros': 0, 'fase': 'ligando',
              'saldo': float(info['saldo']) if info.get('saldo') is not None else None, 'hr': {}, 'pay': nv.cfg(conta).get('pay') or {},
              'troca': int(num(cf.get('troca'), 2, 1, 3)), 'mks': [m for m in (cf.get('mks') or MERC) if m in MERC] or list(MERC), 'vez': None, 'vez_l': 0, 'quar': {}}   # CACADOR
+        u['rig'] = cf.get('rig') if cf.get('rig') in RIGS_OK else 'alto'   # CACADOR-V2
+        u['fonte'] = cf.get('fonte') if cf.get('fonte') in ('cat', 'u', 'duas') else 'cat'
+        u['ests'] = le_ests(cf.get('ests')) if u['fonte'] != 'cat' else []
+        if u['fonte'] != 'cat' and not u['ests']:
+            return jsonify({'ok': False, 'erro': 'nenhuma estratégia do Prisma veio da página: monte ou ligue uma no Alpha Prisma (Minhas estratégias) ou escolha a fonte Catalogador'}), 400
+        u['qt'] = int(num(cf.get('qt'), 0, 0, 80)) if int(num(cf.get('qt'), 0, 0, 80)) in (55, 60, 65, 70) else 0
+        u['ah'] = 1 if cf.get('ah') in (1, True, '1') else 0
+        if u['fonte'] != 'cat':
+            poe_ests(u['ests'])
+            EST['rigs'] = EST['rigs'] | set(['u'])
         nv.salva(conta, u)
         nv.kv.set(P + 'pmot:' + conta, '', ex=60)
         nv.liga(conta, True)
@@ -1149,7 +1549,9 @@ def register_nuvem_cacador(app):
         EST['rigs'] = EST['rigs'] | set([u['rig']])
         nv.garante()
         nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 CAÇADOR LIGADO NA NUVEM · conta %s · entrada %s · meta %s · limite %s · rigor %s · troca depois de %d LOSS' % (
-            info['tipo'].upper(), w2(stake), w2(meta), w2(stop), {'normal': 'Normal', 'alto': 'Alto', 'max': 'Máximo', 'lap': 'Lapidado'}.get(u['rig'], u['rig']), u['troca'])})
+            info['tipo'].upper(), w2(stake), w2(meta), w2(stop), {'normal': 'Normal', 'alto': 'Alto', 'max': 'Máximo', 'lap': 'Lapidado', 'c100': 'Curtos leves', 'c150': 'Curtos', 'c200': 'Curtos fortes'}.get(u['rig'], u['rig']), u['troca'])})
+        nv.op_log(conta, {'t': int(time.time()), 'aviso': '⚙️ Fonte: %s%s%s' % ({'cat': 'Catalogador', 'u': 'Minhas estratégias do Prisma (%d)' % len(u['ests']), 'duas': 'Catalogador + minhas estratégias (%d)' % len(u['ests'])}[u['fonte']],
+            (' · quente agora: só usa padrão com %d%%+ nas últimas 20 aparições' % u['qt']) if u['qt'] else '', ' · entra depois de LOSS quando o catálogo mostrar que vale' if u['ah'] else '')})   # CACADOR-V2
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-cacador/desligar', methods=['POST'])
@@ -1196,19 +1598,27 @@ def register_nuvem_cacador(app):
         u = nv.cfg(conta)
         if u:
             u['ligado'] = nv.ligado(conta)
-        rig = (u or {}).get('rig') or (d.get('rig') if d.get('rig') in RIG else 'alto')
-        if rig == 'lap' and 'lap' not in EST['rigs']:   # CACADOR-LAPIDADO-V1: a página já mostra os lapidados antes de ligar
-            EST['rigs'] = EST['rigs'] | set(['lap'])
+        lig = bool(u and u.get('ligado'))
+        rig = (u.get('rig') if lig else None) or (d.get('rig') if d.get('rig') in RIGS_OK else 'alto')   # CACADOR-V2
+        fonte = (u.get('fonte') if lig else d.get('fonte')) or 'cat'
+        fonte = fonte if fonte in ('cat', 'u', 'duas') else 'cat'
+        ests = (u.get('ests') or []) if lig else le_ests(d.get('ests'))
+        qt = int((u.get('qt') if lig else num(d.get('qt'), 0, 0, 80)) or 0)
+        if not lig and fonte != 'cat' and ests:
+            poe_ests(ests)
+        novos = set([rig] + (['u'] if fonte != 'cat' else [])) - EST['rigs']
+        if novos:   # a página já mostra a fila antes de ligar
+            EST['rigs'] = EST['rigs'] | novos
         ct = (u or {}).get('ct') or ['pi', 'ou', 'rf']
-        sg, tot = sinais(rig, ct, 12, (u or {}).get('mks') or ([m for m in (d.get('mks') or []) if m in MERC] or None))
+        sg, tot = sinais2(rig, ct, 14, (u or {}).get('mks') or ([m for m in (d.get('mks') or []) if m in MERC] or None), fonte, ests, qt)   # CACADOR-V2
         mt = float(nv.kv.get(K_MOTOR) or 0)
         h = nv.kv.get(P + 'hb:' + conta)
-        prontos = sum(1 for m in MERC if any(p['st'] == 'pronto' for p in PADS[rig][m]))
+        prontos = len(set(p['s'] for p in fila_de(rig, ct, (u or {}).get('mks') or MERC, fonte, ests, None, qt)))   # CACADOR-V2
         return jsonify({'ok': True, 'versao': VERSAO, 'cfg': publico(u) if u else None,
                         'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:int(num(d.get('n'), 60, 1, 200))],
                         'sinais': sg, 'nsinais': tot, 'prontos': prontos, 'testados': EST['testados'], 'vez': (u or {}).get('vez'), 'vez_l': (u or {}).get('vez_l') or 0,
                         'quar': len(((u or {}).get('quar') or {})), 'vez_nome': nome_ctx((u or {}).get('vez', {}).get('c', 'P')) if (u or {}).get('vez') else '',
-                        'mercados': [{'s': m, 'n': NOME[m], 'ticks': len(MK[m]['dg']), 'pads': len(PADS[rig][m])} for m in MERC],
+                        'mercados': [{'s': m, 'n': NOME[m], 'ticks': len(MK[m]['dg']), 'pads': len(PADS[rig][m]) + (len(PADS['u'][m]) if fonte != 'cat' else 0)} for m in MERC], 'fonte': fonte, 'nests': len(ests),
                         'motor': time.time() - mt < 60, 'robo_idade': int(time.time() - float(h)) if h else None, 'saldo': info.get('saldo')})
 
     @app.route('/api/admin/nuvem-cacador', methods=['GET'])
