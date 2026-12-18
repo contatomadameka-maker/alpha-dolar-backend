@@ -39,6 +39,7 @@ ROBOS = [
     ('nuvem_guardiao', 'NuvemGuardiao', 'guardiao', 'Alpha Guardião', '/bot-guardiao.html'),   # PUSH-GUARDIAO-V1
     ('nuvem_global', 'NuvemGlobal', 'global', 'Alpha Linha Global', '/linha-global.html'),   # PUSH-GLOBAL-V1
     ('nuvem_prisma', 'NuvemPrisma', 'prisma', 'Alpha Prisma', '/bot-prisma.html'),   # PUSH-PRISMA-V1
+    ('nuvem_global', 'NuvemGlobal', 'smc', 'Alpha Sinais SMC', '/sinais-smc.html'),   # PUSH-SMC-V1 (o gancho já é o da Linha Global; esta linha só põe o robô na lista do sininho)
     ('nuvem_cacador', 'NuvemCacador', 'cacador', 'Alpha Caçador', '/bot-cacador.html'),   # PUSH-CACADOR-V1
     ('nuvem_espectro', 'NuvemEspectro', 'espectro', 'Alpha Espectro', '/bot-espectro.html'),   # PUSH-ESPECTRO-V1
     ('nuvem_alphadegrau', 'NuvemAlphaDegrau', 'alphadegrau', 'Alpha Degrau', '/bot-degrau.html'),   # PUSH-ALPHADEGRAU-V1
@@ -378,6 +379,16 @@ def _nome_robo(nome, rid, conta):   # PUSH-NOMES-V1: nome do robô na 1ª linha 
     return '🤖 ' + n
 
 
+_SUB_RB = {('global', 'smc'): ('smc', 'Alpha Sinais SMC', '/sinais-smc.html')}   # PUSH-SMC-V1: robôs que moram dentro de outro motor
+
+
+def _sub_rb(rid, nome, url, rb):
+    try:
+        return _SUB_RB.get((rid, str(rb))) or (rid, nome, url)
+    except Exception:
+        return (rid, nome, url)
+
+
 def _gancho_robo(cls, rid, nome, url):
     if getattr(cls, '_push_ok', False):
         return False
@@ -405,7 +416,8 @@ def _gancho_robo(cls, rid, nome, url):
                     m = m + (_rs(v).replace(' (', '\n').rstrip(')') if _rs(v) else '')
             except Exception:
                 pass
-            avisar_conta(conta, 'fim', rid, tit, _nome_robo(nome, rid, conta) + '\n' + m, url, 'fim-%s' % rid, chave='fim|%s|%s|%s' % (rid, conta, m))
+            R_ = _sub_rb(rid, nome, url, a[1] if len(a) > 2 else k.get('rb'))   # PUSH-SMC-V1
+            avisar_conta(conta, 'fim', R_[0], tit, _nome_robo(R_[1], R_[0], conta) + '\n' + m, R_[2], 'fim-%s' % R_[0], chave='fim|%s|%s|%s' % (R_[0], conta, m))
         except Exception as e:
             log('gancho para %s:' % rid, e)
         return r
@@ -447,7 +459,8 @@ def _gancho_robo(cls, rid, nome, url):
                     pass
                 tit = ('✅ WIN %s' if ok else '❌ LOSS %s') % (_f2(pl) + _rs(pl))
                 chave = 'res|%s|%s|%s|%s' % (rid, conta, reg.get('cid') or reg.get('t'), pl)
-                avisar_conta(conta, 'res', rid, tit + ' · Alpha Dolar', _nome_robo(nome, rid, conta) + '\n' + (oque + tot).strip(), url, 'res-%s' % rid, chave=chave, seg=300)
+                R_ = _sub_rb(rid, nome, url, reg.get('rb'))   # PUSH-SMC-V1
+                avisar_conta(conta, 'res', R_[0], tit + ' · Alpha Dolar', _nome_robo(R_[1], R_[0], conta) + '\n' + (oque + tot).strip(), R_[2], 'res-%s' % R_[0], chave=chave.replace('res|%s|' % rid, 'res|%s|' % R_[0], 1), seg=300)
         except Exception as e:
             log('gancho op_log %s:' % rid, e)
         return r
