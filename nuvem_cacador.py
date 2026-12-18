@@ -988,7 +988,7 @@ class NuvemCacador(object):
                 if time.time() - hb > 5:
                     hb = time.time()
                     self.kv.set(P + 'hb:' + conta, str(int(hb)), ex=600)
-                if time.time() - sb > 30:
+                if time.time() - sb > 10:   # CACADOR-SALDO-V1
                     sb = time.time()
                     try:
                         r = c.req({'balance': 1}, 6)
@@ -1619,7 +1619,7 @@ def register_nuvem_cacador(app):
                         'sinais': sg, 'nsinais': tot, 'prontos': prontos, 'testados': EST['testados'], 'vez': (u or {}).get('vez'), 'vez_l': (u or {}).get('vez_l') or 0,
                         'quar': len(((u or {}).get('quar') or {})), 'vez_nome': nome_ctx((u or {}).get('vez', {}).get('c', 'P')) if (u or {}).get('vez') else '',
                         'mercados': [{'s': m, 'n': NOME[m], 'ticks': len(MK[m]['dg']), 'pads': len(PADS[rig][m]) + (len(PADS['u'][m]) if fonte != 'cat' else 0)} for m in MERC], 'fonte': fonte, 'nests': len(ests),
-                        'motor': time.time() - mt < 60, 'robo_idade': int(time.time() - float(h)) if h else None, 'saldo': info.get('saldo')})
+                        'motor': time.time() - mt < 60, 'robo_idade': int(time.time() - float(h)) if h else None, 'saldo': (u.get('saldo') if (u and u.get('ligado') and u.get('saldo') is not None) else info.get('saldo'))})
 
     @app.route('/api/admin/nuvem-cacador', methods=['GET'])
     def _ncac_admin():
