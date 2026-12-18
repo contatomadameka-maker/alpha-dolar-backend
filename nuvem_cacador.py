@@ -19,7 +19,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 
-VERSAO = 'NUVEM-CACADOR-V1'
+VERSAO = 'NUVEM-CACADOR-V1.1'   # V1.1 CACADOR-TROCA-V2: cada LOSS conta para a troca, também no meio da recuperação (o gale segue no padrão novo)
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
         '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
@@ -681,7 +681,7 @@ class NuvemCacador(object):
             if nv_ != vz:
                 u['vez'], u['_chg'] = nv_, 1
             return u['vez']
-        if vz and int(s.get('seq') or 0):   # no meio da recuperação continua no mesmo padrão
+        if vz and int(s.get('seq') or 0):   # no meio da recuperação continua no mesmo padrão (se ele só perdeu a aprovação; se bateu os LOSS, a troca já tirou ele)
             return vz
         if vz:
             self.op_log(conta, {'t': int(agora), 'aviso': '🔄 O padrão da vez (%s · %s → %s) perdeu a aprovação ao vivo: procurando outro' % (vz['mk'], nome_ctx(vz['c']), TIPOS[vz['t']][0])})
@@ -857,12 +857,12 @@ class NuvemCacador(object):
         if vz and vz.get('id') == ab.get('id'):
             if won:
                 u['vez_l'] = 0
-            elif not s['seq']:
+            else:   # CACADOR-TROCA-V2: antes só contava o ciclo inteiro perdido; agora cada LOSS conta (o padrão não fica preso na recuperação)
                 u['vez_l'] = int(u.get('vez_l') or 0) + 1
                 if u['vez_l'] >= int(u.get('troca') or 2):
                     u.setdefault('quar', {})[vz['id']] = time.time() + QUAR
-                    self.op_log(conta, {'t': int(time.time()), 'aviso': '🔁 Trocou de padrão: %s · %s → %s perdeu %d vez(es) seguida(s) e ficou 30 min de fora' % (vz['mk'], nome_ctx(vz['c']), TIPOS[vz['t']][0], u['vez_l'])})
-                    u['vez'], u['vez_l'] = None, 0
+                    self.op_log(conta, {'t': int(time.time()), 'aviso': '🔁 Trocou de padrão: %s · %s → %s perdeu %d vez(es) seguida(s) e ficou 30 min de fora%s' % (vz['mk'], nome_ctx(vz['c']), TIPOS[vz['t']][0], u['vez_l'], (' · a recuperação %d continua no próximo padrão da fila' % int(s['seq'])) if int(s.get('seq') or 0) else '')})
+                    u['vez'], u['vez_l'], u['_chg'] = None, 0, 1
         if not s['seq']:
             u.pop('bcache', None)
         _pz_ = _deg_sobe(u, s)   # DEGRAU-NUVEM-V1
