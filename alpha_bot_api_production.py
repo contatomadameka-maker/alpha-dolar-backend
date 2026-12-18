@@ -4408,6 +4408,13 @@ try:
 except Exception as _e_aia:
     print('[AnaliseIA] nao registrou:', _e_aia)
 
+# SMC-CHAT-V1: Assistente IA do Alpha Sinais SMC
+try:
+    from smc_chat import register_smc_chat
+    register_smc_chat(app)
+except Exception as _e_smcc:
+    print('[SmcChat] nao registrou:', _e_smcc)
+
 # PENDENTES-NUVEM-V1: Usar como sinal (ordem pendente no servidor, compra quando o preco chega na entrada)
 try:
     from pendentes_global import register_pendentes
