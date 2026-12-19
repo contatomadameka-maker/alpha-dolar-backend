@@ -19,7 +19,8 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-SNIPER-V1.2'   # V1.2 SNIPER-CATEST-V1: catalogador de estratégias (sugere gatilhos prontos)
+VERSAO = 'NUVEM-SNIPER-V1.3'   # V1.3 SNIPER-HIST-V1: histórico das sessões encerradas (a página soma nas sessões acumuladas)
+_V12 = 'NUVEM-SNIPER-V1.2'   # V1.2 SNIPER-CATEST-V1: catalogador de estratégias (sugere gatilhos prontos)
 _V11 = 'NUVEM-SNIPER-V1.1'   # V1.1 SNIPER-EST-V1: minhas estratégias (gatilho de dígitos montado na página)
 MERC = ['1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V', 'R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
@@ -794,6 +795,14 @@ class NuvemSniper(object):
         u['tipo_fim'] = u.get('tipo_fim') or ('win' if float((u.get('sess') or {}).get('pl') or 0) > 0 else 'stop')
         self.salva(conta, u)
         self.op_log(conta, {'t': int(time.time()), 'aviso': motivo})
+        try:   # SNIPER-HIST-V1
+            ss = u.get('sess') or {}
+            k = P + 'hist:' + conta
+            H = self.kv.jget(k, []) or []
+            H.insert(0, {'t_lig': int(u.get('t_lig') or 0), 't_parou': int(u['t_parou']), 'pl': r2(ss.get('pl') or 0), 'n': int(ss.get('n') or 0), 'w': int(ss.get('w') or 0), 'm': str(motivo)[:160]})
+            self.kv.jset(k, H[:60], ex=86400 * 30)
+        except Exception:
+            pass
         log('%s…%s parado: %s' % (conta[:3], conta[-3:], motivo))
 
     def trabalha(self, conta):
@@ -1354,6 +1363,13 @@ def register_nuvem_sniper(app):
         if u:
             u['parado'], u['t_parou'], u['fase'], u['tipo_fim'] = mot, int(time.time()), 'parado', 'voce'
             nv.salva(conta, u)
+            try:   # SNIPER-HIST-V1
+                ss = u.get('sess') or {}
+                H = nv.kv.jget(P + 'hist:' + conta, []) or []
+                H.insert(0, {'t_lig': int(u.get('t_lig') or 0), 't_parou': int(u['t_parou']), 'pl': r2(ss.get('pl') or 0), 'n': int(ss.get('n') or 0), 'w': int(ss.get('w') or 0), 'm': mot})
+                nv.kv.jset(P + 'hist:' + conta, H[:60], ex=86400 * 30)
+            except Exception:
+                pass
         nv.op_log(conta, {'t': int(time.time()), 'aviso': 'SNIPER ENCERRADO por você'})
         return jsonify({'ok': True})
 
@@ -1406,7 +1422,7 @@ def register_nuvem_sniper(app):
         est = est_stats_cache(pv + ee)
         mt = float(nv.kv.get(K_MOTOR) or 0)
         h = nv.kv.get(P + 'hb:' + conta)
-        return jsonify({'ok': True, 'versao': VERSAO, 'est': est, 'prev': est.get(pv[0]['k']) if pv else None, 'cfg': publico(u) if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:int(num(d.get('n'), 60, 1, 200))],
+        return jsonify({'ok': True, 'versao': VERSAO, 'hist': nv.kv.jget(P + 'hist:' + conta, []) or [], 'est': est, 'prev': est.get(pv[0]['k']) if pv else None, 'cfg': publico(u) if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:int(num(d.get('n'), 60, 1, 200))],
                         'cat': nv.kv.jget(P + 'cat', {}) or {}, 'motor': time.time() - mt < 60,
                         'robo_idade': int(time.time() - float(h)) if h else None,
                         'saldo': (u.get('saldo') if (u and u.get('ligado') and u.get('saldo') is not None) else info.get('saldo'))})
