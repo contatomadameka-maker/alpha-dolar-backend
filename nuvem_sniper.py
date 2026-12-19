@@ -19,7 +19,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-SNIPER-V1'
+VERSAO = 'NUVEM-SNIPER-V1.1'   # V1.1 SNIPER-EST-V1: minhas estratégias (gatilho de dígitos montado na página)
 MERC = ['1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V', 'R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
         '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
@@ -348,6 +348,17 @@ def vivo_rec(s):
         v['n'] += 1
         v['w'] += 1 if ok else 0
         v['r'] = (v['r'] + ('1' if ok else '0'))[-20:]
+    for ek, x in list(ESTS.items()):   # SNIPER-EST-V1: as estratégias também ao vivo, sem dinheiro
+        e = x['e']
+        if e['mk'] not in ('todos', s):
+            continue
+        n = len(D) - 1 - int(e.get('esp') or 0)
+        if bate_est(e['seq'], D, n):
+            rid = 'E|' + ek
+            vk = rid + '|' + s
+            if t - VULT.get(vk, -9) >= 2:
+                VULT[vk] = t
+                VPEND.append({'k': rid, 's': s, 't': t, 'win': ct_de(e['ent'])['win']})
     D = D[-100:]
     for c in CAT_CTS:
         g = leitura(c, D)
@@ -371,6 +382,135 @@ def quente(rid):
     if len(r) < 10:
         return 0
     return round(100.0 * r.count('1') / len(r))
+
+
+# ---------------- SNIPER-EST-V1: minhas estratégias (gatilho de dígitos) ----------------
+ETOK = 'PIAB0123456789*'
+ETOKN = {'P': 'par', 'I': 'ímpar', 'A': 'acima (5-9)', 'B': 'abaixo (0-4)', '*': 'qualquer'}
+ESTS = {}       # estratégias em uso (robôs ligados e páginas abertas): ekey -> {e, ate}
+ESTAT = {}      # ekey -> (t, estatística no histórico)
+
+
+def ekey(e):
+    return '%s~%s~%d~%s' % (''.join(e['seq']), e['ent'], int(e.get('esp') or 0), e.get('mk') or 'todos')
+
+
+def le_ests(L):
+    out = []
+    for e in (L if isinstance(L, list) else [])[:20]:
+        if not isinstance(e, dict):
+            continue
+        seq = [str(x) for x in (e.get('seq') or [])][:8]
+        if not seq or any(len(x) != 1 or x not in ETOK for x in seq):
+            continue
+        ent = str(e.get('ent') or '')
+        try:
+            c = ct_de(ent)
+        except Exception:
+            continue
+        try:
+            esp = max(0, min(3, int(float(e.get('esp') or 0))))
+        except Exception:
+            esp = 0
+        x = {'id': str(e.get('id') or '')[:24], 'nome': str(e.get('nome') or 'minha estratégia')[:40], 'seq': seq, 'ent': ck(c), 'esp': esp,
+             'mk': e.get('mk') if e.get('mk') in MERC else 'todos', 'on': e.get('on') is not False}
+        x['k'] = ekey(x)
+        out.append(x)
+    return out
+
+
+def poe_ests(L, seg=600):
+    agora = time.time()
+    for e in L or []:
+        ESTS[e['k']] = {'e': e, 'ate': agora + seg}
+    for k in [k for k, v in ESTS.items() if v['ate'] < agora]:
+        ESTS.pop(k, None)
+
+
+def bate_est(seq, D, n):
+    """a sequência (do mais antigo ao mais novo) terminou no dígito n?"""
+    k = len(seq)
+    if n - k + 1 < 0 or n >= len(D):
+        return False
+    for j in range(k):
+        t, d = seq[j], D[n - k + 1 + j]
+        if t == '*':
+            continue
+        if t == 'P':
+            ok = d % 2 == 0
+        elif t == 'I':
+            ok = d % 2 == 1
+        elif t == 'A':
+            ok = d >= 5
+        elif t == 'B':
+            ok = d <= 4
+        else:
+            ok = d == int(t)
+        if not ok:
+            return False
+    return True
+
+
+def est_stats(e):
+    """a estratégia no histórico de cada mercado (1 entrada por gatilho, resultado no dígito seguinte)"""
+    c = ct_de(e['ent'])
+    W, esp, seq = c['win'], int(e.get('esp') or 0), e['seq']
+    tot = {'n': 0, 'w': 0, 'nA': 0, 'wA': 0, 'nB': 0, 'wB': 0}
+    pm = {}
+    for s in (MERC if e.get('mk') == 'todos' else [e['mk']]):
+        with LK:
+            D = list(DG[s])
+        L = len(D)
+        if L < 300:
+            continue
+        h = int(.6 * L)
+        n = w = 0
+        prox = 0
+        for i in range(len(seq) + esp, L - 1):
+            if i < prox or not bate_est(seq, D, i - esp):
+                continue
+            prox = i + 2
+            g = D[i + 1] in W
+            n += 1
+            w += 1 if g else 0
+            if i < h:
+                tot['nA'] += 1
+                tot['wA'] += 1 if g else 0
+            else:
+                tot['nB'] += 1
+                tot['wB'] += 1 if g else 0
+        tot['n'] += n
+        tot['w'] += w
+        if n:
+            pm[s] = (n, w)
+    b = be(c)
+    melhor = max(pm.items(), key=lambda kv: wil(kv[1][1], kv[1][0])) if pm else None
+    v = VIV.get('E|' + e['k']) or {}
+    return {'k': e['k'], 'n': tot['n'], 'p': round(tot['w'] / float(tot['n']), 4) if tot['n'] else 0, 'be': round(b, 4),
+            'pA': round(tot['wA'] / float(tot['nA']), 4) if tot['nA'] else 0, 'nA': tot['nA'], 'pB': round(tot['wB'] / float(tot['nB']), 4) if tot['nB'] else 0, 'nB': tot['nB'],
+            'sc': round(wil(tot['w'], tot['n']), 4), 'mb': ({'s': melhor[0], 'n': melhor[1][0], 'p': round(melhor[1][1] / float(melhor[1][0]), 4)} if melhor else None),
+            'vn': int(v.get('n') or 0), 'vp': round(v['w'] / float(v['n']), 4) if v.get('n') else 0, 'vr': str(v.get('r') or ''), 'ct': c['nome']}
+
+
+def est_stats_cache(L, maxnovos=4):
+    out, novos = {}, 0
+    for e in L or []:
+        t = ESTAT.get(e['k'])
+        if t and time.time() - t[0] < 180:
+            r = dict(t[1])
+        elif novos < maxnovos:
+            novos += 1
+            r = est_stats(e)
+            if r['n']:
+                ESTAT[e['k']] = (time.time(), r)
+        else:
+            continue
+        v = VIV.get('E|' + e['k']) or {}
+        r.update(vn=int(v.get('n') or 0), vp=round(v['w'] / float(v['n']), 4) if v.get('n') else 0, vr=str(v.get('r') or ''))
+        out[e['k']] = r
+    if len(ESTAT) > 500:
+        ESTAT.clear()
+    return out
 
 
 class NuvemSniper(object):
@@ -557,8 +697,12 @@ class NuvemSniper(object):
                             t = threading.Thread(target=self.trabalha, args=(conta,), daemon=True)
                             self.trab[conta] = t
                             t.start()
-                        if self.ligado(conta) and (self.cfg(conta).get('rcm') or 'fixa') != 'fixa':
-                            EST['quer_cat'] = time.time()
+                        if self.ligado(conta):
+                            _u = self.cfg(conta)
+                            if (_u.get('rcm') or 'fixa') != 'fixa' or _u.get('ests'):
+                                EST['quer_cat'] = time.time()
+                            if _u.get('ests'):
+                                poe_ests(_u['ests'], 600)
             except Exception as e:
                 log('vigia', e)
             time.sleep(4)
@@ -646,6 +790,25 @@ class NuvemSniper(object):
             if u.get('apos') == 'inverter' and ov:
                 return {'c': candidatos(dict(u, modo=ct_de(sess['rck'])['fam']), False, ov)[0], 'n': 100, 'fonte': 'inv'}, ''
             return {'c': ct_de(sess['rck']), 'n': 100, 'fonte': 'rec'}, ''
+        fonte = u.get('fonte') or 'sniper'
+        if fonte != 'sniper' and not seq:   # SNIPER-EST-V1: o gatilho das suas estratégias
+            qt, firam, fria = int(u.get('qt') or 0), [], ''
+            for e in u.get('ests') or []:
+                if not e.get('on') or e['mk'] not in ('todos', s):
+                    continue
+                if bate_est(e['seq'], D, len(D) - 1 - int(e.get('esp') or 0)):
+                    q = quente('E|' + e['k'])
+                    if qt and q < qt:
+                        fria = 'estratégia "%s" fria agora: %d%% nas últimas aparições (quer %d%%)' % (e['nome'], q, qt)
+                        continue
+                    st = (ESTAT.get(e['k']) or (0, {}))[1]
+                    firam.append((st.get('sc', 0) - st.get('be', 0), e, q))
+            if firam:
+                firam.sort(key=lambda x: -x[0])
+                e, q = firam[0][1], firam[0][2]
+                return {'c': ct_de(e['ent']), 'n': 100, 'fonte': 'est', 'est': e['nome'], 'q': q}, ''
+            if fonte == 'est':
+                return None, fria or 'esperando o gatilho de uma das suas estratégias (%d ligada%s)' % (sum(1 for e in (u.get('ests') or []) if e.get('on')), '' if sum(1 for e in (u.get('ests') or []) if e.get('on')) == 1 else 's')
         if rcm != 'fixa' and not seq:
             rc = ((CATM.get(s) or {}).get('fam') or {}).get(fam)
             if rc:
@@ -728,18 +891,18 @@ class NuvemSniper(object):
             elif not d and not motivo:
                 motivo = mt
         rcm = u.get('rcm') or 'fixa'
-        tv['cat'] = None if rcm == 'fixa' else (bool(best and (best.get('fonte') in ('cat', 'rec') or sess.get('rck'))) or (rcm == 'misto' and bool(best)))
-        if not int(u.get('qt') or 0) or rcm == 'fixa':
+        tv['cat'] = (True if best and (best.get('fonte') == 'est' or (best.get('fonte') == 'rec' and (u.get('fonte') or 'sniper') != 'sniper')) else None) if rcm == 'fixa' else (bool(best and (best.get('fonte') in ('cat', 'rec', 'est') or sess.get('rck'))) or (rcm == 'misto' and bool(best)))
+        if not int(u.get('qt') or 0) or (rcm == 'fixa' and (u.get('fonte') or 'sniper') == 'sniper'):
             tv['quente'] = None
         else:
-            tv['quente'] = True if (best and best.get('fonte') == 'cat') else (None if best else (False if 'fria' in motivo else None))
+            tv['quente'] = True if (best and best.get('fonte') in ('cat', 'est')) else (None if best else (False if 'fria' in motivo else None))
         if not best:
             tv['conf'], tv['lim'] = None, None
             self.fase(u, 'Mira aberta' if 'mira' in motivo or 'receita' in motivo else 'Procurando', motivo)
             u['mira'] = None
             return False
         s, ct = best['s'], best['c']
-        u['mira'] = {'mk': s, 'nome': ct['nome'], 'n': round(best['n']), 'fonte': best['fonte'], 'rc': (best.get('rc') or {}).get('nome')}
+        u['mira'] = {'mk': s, 'nome': ct['nome'], 'n': round(best['n']), 'fonte': best['fonte'], 'rc': (best.get('rc') or {}).get('nome'), 'est': best.get('est')}
         if u.get('exec') == 'sombra' and not u.get('real') and not seq:
             u['simAb'] = {'mk': s, 't': TC[s], 'win': sorted(ct['win']), 'nome': ct['nome']}
             sess['ultEnt'] = agora
@@ -848,12 +1011,12 @@ class NuvemSniper(object):
         except Exception:
             pass
         sess['mk'] = s
-        if best.get('fonte') == 'cat':
+        if best.get('fonte') in ('cat', 'est'):
             sess['rck'] = ck(ct)
         u['ab'] = {'cid': b.get('contract_id'), 'st': float(b.get('buy_price') or st), 'mk': s, 'ct': ct['ct'], 'bar': ct.get('bar'), 'nome': ct['nome'],
                    't': time.time(), 'seq': int(sess.get('seq') or 0), 'fonte': best.get('fonte'), 'n': round(best['n'])}
-        self.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 Mira travada em %s · %s · leitura %d%s · entrada $%.2f%s' % (
-            NOME[s], ct['nome'], round(best['n']), (' · receita do catálogo (%s)' % best['rc']['nome']) if best.get('rc') else '', u['ab']['st'],
+        self.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 Mira travada em %s · %s · %s%s · entrada $%.2f%s' % (
+            NOME[s], ct['nome'], ('estratégia "%s"' % best['est']) if best.get('est') else 'leitura %d' % round(best['n']), (' · receita do catálogo (%s)' % best['rc']['nome']) if best.get('rc') else '', u['ab']['st'],
             (' · recuperação %d' % int(sess['seq'])) if int(sess.get('seq') or 0) else '')})
         self.fase(u, 'Operação aberta', '%s · %s · $%.2f' % (NOME[s], ct['nome'], u['ab']['st']))
         return True
@@ -1068,6 +1231,13 @@ def register_nuvem_sniper(app):
              'sess': {'pl': 0.0, 'n': 0, 'w': 0, 'pk': 0.0, 'seq': 0, 'perdaSeq': 0.0, 'streak': 0}, 'erros': 0, 'fase': 'ligando', 'fase2': '',
              'saldo': float(info['saldo']) if info.get('saldo') is not None else None, 'real': False, 'simSeq': 0, 'simW': 0, 'simL': 0, 'simAb': None,
              'trav': {}, 'mira': None, 'tipo_fim': ''}
+        u['fonte'] = ch(cf.get('fonte'), ('sniper', 'est', 'duas'), 'sniper')   # SNIPER-EST-V1
+        u['ests'] = [e for e in le_ests(cf.get('ests')) if e.get('on')] if u['fonte'] != 'sniper' else []
+        if u['fonte'] != 'sniper' and not u['ests']:
+            return jsonify({'ok': False, 'erro': 'ligue pelo menos uma estratégia em "Minhas estratégias" (ou escolha a fonte Leitura do Sniper)'}), 400
+        if u['ests']:
+            poe_ests(u['ests'], 86400)
+            EST['quer_cat'] = time.time()
         for k, v in (u0.get('pay') or {}).items():
             PAYK.setdefault(k, v)
         u['pay'] = u0.get('pay') or {}
@@ -1085,7 +1255,9 @@ def register_nuvem_sniper(app):
         nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 SNIPER LIGADO NA NUVEM · conta %s · %s · %s · leitura %s/%s · entrada $%.2f · meta $%.2f · limite $%.2f%s%s%s' % (
             info['tipo'].upper(), 'caça os 10 mercados' if u['auto'] else NOME[u['mk']], 'IA escolhe a linha' if (u['modo'] == 'ou' and u['linhaIA']) else c0['nome'],
             u['leit'], u['rigor'], stake, meta, stop, ' · 🪜 degrau $%.2f' % u['D'] if u['D'] > 0 else '',
-            {'misto': ' · 🧪 catálogo + fixa', 'auto': ' · 🧪 só catálogo'}.get(u['rcm'], ''), ' · quente %d%%' % u['qt'] if u['qt'] and u['rcm'] != 'fixa' else '')})
+            {'misto': ' · 🧪 catálogo + fixa', 'auto': ' · 🧪 só catálogo'}.get(u['rcm'], ''), ' · quente %d%%' % u['qt'] if u['qt'] else '')})
+        if u['ests']:
+            nv.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 %s: %s' % ('Só as suas estratégias' if u['fonte'] == 'est' else 'Suas estratégias + a leitura do Sniper', ' · '.join(e['nome'] for e in u['ests'])[:300])})
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-sniper/desligar', methods=['POST'])
@@ -1128,9 +1300,17 @@ def register_nuvem_sniper(app):
             EST['quer_cat'] = time.time()
             nv.kv.set(P + 'quer', str(int(time.time())), ex=900)
             nv.garante()
+        ee = le_ests(d.get('ests'))   # SNIPER-EST-V1: o histórico das suas estratégias (e da que está sendo montada)
+        pv = le_ests([d.get('prev')]) if d.get('prev') else []
+        if ee or pv:
+            EST['quer_cat'] = time.time()
+            nv.kv.set(P + 'quer', str(int(time.time())), ex=900)
+            nv.garante()
+            poe_ests(ee + pv)
+        est = est_stats_cache(pv + ee)
         mt = float(nv.kv.get(K_MOTOR) or 0)
         h = nv.kv.get(P + 'hb:' + conta)
-        return jsonify({'ok': True, 'versao': VERSAO, 'cfg': publico(u) if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:int(num(d.get('n'), 60, 1, 200))],
+        return jsonify({'ok': True, 'versao': VERSAO, 'est': est, 'prev': est.get(pv[0]['k']) if pv else None, 'cfg': publico(u) if u else None, 'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:int(num(d.get('n'), 60, 1, 200))],
                         'cat': nv.kv.jget(P + 'cat', {}) or {}, 'motor': time.time() - mt < 60,
                         'robo_idade': int(time.time() - float(h)) if h else None,
                         'saldo': (u.get('saldo') if (u and u.get('ligado') and u.get('saldo') is not None) else info.get('saldo'))})
