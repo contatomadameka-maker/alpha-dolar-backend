@@ -19,7 +19,8 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-SNIPER-V1.1'   # V1.1 SNIPER-EST-V1: minhas estratégias (gatilho de dígitos montado na página)
+VERSAO = 'NUVEM-SNIPER-V1.2'   # V1.2 SNIPER-CATEST-V1: catalogador de estratégias (sugere gatilhos prontos)
+_V11 = 'NUVEM-SNIPER-V1.1'   # V1.1 SNIPER-EST-V1: minhas estratégias (gatilho de dígitos montado na página)
 MERC = ['1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V', 'R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
         '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
@@ -511,6 +512,85 @@ def est_stats_cache(L, maxnovos=4):
     if len(ESTAT) > 500:
         ESTAT.clear()
     return out
+
+
+# ---------------- SNIPER-CATEST-V1: catalogador de estratégias (gatilhos prontos testados no histórico) ----------------
+CATE = {}   # (mk, fam) -> (t, lista)
+
+
+def _gatilhos():
+    G = []
+    for t in 'PIAB':
+        for n in range(2, 6):
+            G.append([t] * n)
+    for a, b in (('P', 'I'), ('I', 'P'), ('A', 'B'), ('B', 'A')):
+        G.append([a, b, a])
+        G.append([a, b, a, b])
+    for d in range(10):
+        G.append([str(d)])
+        G.append([str(d), str(d)])
+    return G
+
+
+def _entradas(seq, fam):
+    E = []
+    if fam in ('todas', 'pi'):
+        E += ['DIGITEVEN|', 'DIGITODD|']
+    if fam in ('todas', 'ou'):
+        E += ['DIGITOVER|%d' % b for b in (3, 4, 5, 6)] + ['DIGITUNDER|%d' % b for b in (3, 4, 5, 6)]
+    if fam in ('todas', 'md') and seq[-1].isdigit():
+        E += ['DIGITDIFF|' + seq[-1]]
+    return E
+
+
+def cat_est(mk='todos', fam='todas'):
+    ch_ = (mk, fam)
+    c0 = CATE.get(ch_)
+    if c0 and time.time() - c0[0] < 300:
+        return c0[1]
+    mks = MERC if mk == 'todos' else [mk]
+    G = _gatilhos()
+    H = {}   # índice do gatilho -> [hist antigo(10), hist novo(10)] do dígito seguinte
+    tot_ticks = 0
+    for s in mks:
+        with LK:
+            D = list(DG[s])
+        L = len(D)
+        if L < 1500:
+            continue
+        tot_ticks += L
+        h = int(.6 * L)
+        for gi, seq in enumerate(G):
+            k = len(seq)
+            hh = H.setdefault(gi, [[0] * 10, [0] * 10])
+            prox = 0
+            for i in range(k - 1, L - 1):
+                if i < prox or not bate_est(seq, D, i):
+                    continue
+                prox = i + 2
+                hh[0 if i < h else 1][D[i + 1]] += 1
+    out = []
+    for gi, (ha, hb) in H.items():
+        seq = G[gi]
+        nA, nB = sum(ha), sum(hb)
+        if nA + nB < 60:
+            continue
+        for ent in _entradas(seq, fam):
+            c = ct_de(ent)
+            wA = sum(ha[d] for d in c['win'])
+            wB = sum(hb[d] for d in c['win'])
+            b = be(c)
+            pA = wA / float(nA) if nA else 0
+            pB = wB / float(nB) if nB else 0
+            sc = wil(wA + wB, nA + nB)
+            out.append({'seq': seq, 'ent': ent, 'ct': c['nome'], 'n': nA + nB, 'p': round((wA + wB) / float(nA + nB), 4), 'pA': round(pA, 4), 'nA': nA,
+                        'pB': round(pB, 4), 'nB': nB, 'be': round(b, 4), 'sc': round(sc, 4), 'ed': round((wA + wB) / float(nA + nB) - b, 4),
+                        'ok': bool(nA >= 40 and nB >= 25 and pA >= b and pB >= b)})
+    out.sort(key=lambda x: (0 if x['ok'] else 1, -x['ed']))
+    res = {'t': int(time.time()), 'ticks': tot_ticks, 'itens': out[:40], 'testadas': len(out)}
+    if tot_ticks:
+        CATE[ch_] = (time.time(), res)
+    return res
 
 
 class NuvemSniper(object):
@@ -1276,6 +1356,22 @@ def register_nuvem_sniper(app):
             nv.salva(conta, u)
         nv.op_log(conta, {'t': int(time.time()), 'aviso': 'SNIPER ENCERRADO por você'})
         return jsonify({'ok': True})
+
+    @app.route('/api/nuvem-sniper/catalogo', methods=['POST'])
+    def _nsn_catalogo():   # SNIPER-CATEST-V1
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        EST['quer_cat'] = time.time()
+        nv.kv.set(P + 'quer', str(int(time.time())), ex=900)
+        nv.garante()
+        mk = d.get('mk') if d.get('mk') in MERC else 'todos'
+        fam = d.get('fam') if d.get('fam') in ('pi', 'ou', 'md') else 'todas'
+        r = cat_est(mk, fam)
+        if not r['ticks']:
+            return jsonify({'ok': True, 'itens': [], 'lendo': True})
+        return jsonify(dict(r, ok=True))
 
     @app.route('/api/nuvem-sniper/limpar', methods=['POST'])
     def _nsn_limpar():
