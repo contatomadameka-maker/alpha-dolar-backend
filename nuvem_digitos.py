@@ -117,17 +117,35 @@ def stake_gale(modo, base, fator, nivel, perda, pm):
 
 
 class KV(object):
-    def __init__(self):
-        self._m, self._r = {}, None
-        url = os.environ.get('REDIS_URL', '').strip()
-        if url:
-            try:
-                import redis as _redis
-                self._r = _redis.from_url(url, decode_responses=True, socket_timeout=4)
-                self._r.ping()
-            except Exception as e:
-                log('Redis indisponivel:', e)
-                self._r = None
+    def __init__(self):   # KV-RECONECTA-V1
+        self._m, self._rr, self._tent = {}, None, 0.0
+        self._url = os.environ.get('REDIS_URL', '').strip()
+        self._conecta()
+
+    def _conecta(self):
+        self._tent = time.time()
+        if not self._url:
+            return
+        try:
+            import redis as _redis
+            r = _redis.from_url(self._url, decode_responses=True, socket_timeout=4)
+            r.ping()
+            if self._rr is None and self._tent > 0:
+                log('Redis conectado')
+            self._rr = r
+        except Exception as e:
+            log('Redis indisponivel (tento de novo em 30 s):', e)
+            self._rr = None
+
+    @property
+    def _r(self):
+        if self._rr is None and self._url and time.time() - self._tent > 30:
+            self._conecta()
+        return self._rr
+
+    @_r.setter
+    def _r(self, v):
+        self._rr = v
 
     def get(self, k):
         if self._r is not None:
