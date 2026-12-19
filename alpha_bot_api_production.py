@@ -4373,6 +4373,13 @@ try:
 except Exception as _e_nor:
     print('[Nuvem Orbita] nao registrou:', _e_nor)
 
+# NUVEM-SNIPER-V1: Alpha Sniper na nuvem (+ catalogador da receita)
+try:
+    from nuvem_sniper import register_nuvem_sniper
+    register_nuvem_sniper(app)
+except Exception as _e_nsn:
+    print('[Nuvem Sniper] nao registrou:', _e_nsn)
+
 # NUVEM-AUTO-V1: robos de digitos da Alpha Automacao rodando no servidor
 try:
     from nuvem_auto import register_nuvem_auto
