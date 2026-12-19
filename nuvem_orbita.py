@@ -17,7 +17,8 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-ORBITA-V1.1'  # V1.1 NUVEM-ORBITA-GALE-NOVA-V1: opção de gale com nova análise + placar imediato x nova análise
+VERSAO = 'NUVEM-ORBITA-V1.2'  # V1.2 ORBITA-RECEITA-V1: trava em degraus + catalogador da receita (receita da vez por mercado)
+_V11 = 'NUVEM-ORBITA-V1.1'  # V1.1 NUVEM-ORBITA-GALE-NOVA-V1: opção de gale com nova análise + placar imediato x nova análise
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
         '1HZ25V': 'Vol 25 (1s)', '1HZ50V': 'Vol 50 (1s)', '1HZ75V': 'Vol 75 (1s)', '1HZ100V': 'Vol 100 (1s)'}
@@ -104,6 +105,210 @@ def leitura(sym, z_min, rsi_ext):
     return min(forca, 94), None, tx
 
 
+# ---------------- ORBITA-RECEITA-V1: trava em degraus + catalogador da receita ----------------
+HIST = {s: deque(maxlen=21000) for s in MERC}   # histórico longo (até 20.000 ticks + ao vivo) para o catalogador
+RECS = []
+for _z in (1.2, 1.5, 1.8, 2.1):
+    for _r in (65, 70, 75, 80):
+        for _v in (1, 2):
+            for _t in ('l', 't'):
+                RECS.append({'id': '%d-%d-%d-%s' % (int(_z * 10), _r, _v, _t), 'z': _z, 'r': _r, 'v': _v, 't': _t})
+RAPR = {'nA': 30, 'pA': .60, 'nB': 20, 'pB': .58, 'nV': 10, 'pV': .50, 'sc': .54}   # testado com preço aleatório: ~1 mercado em 80 passa por sorte   # aprovação: as duas metades do histórico + não reprovar ao vivo
+CATM = {}   # mercado -> {'best': receita, 'ok': n aprovadas, 'tot': n sinais}  (memória do líder)
+VIV = {}    # 'mercado|receita' -> {'n', 'w', 'r'}  (entradas virtuais ao vivo, sem dinheiro)
+VPEND = []  # entradas virtuais esperando o resultado de 1 minuto
+VULT = {}   # 'mercado|receita' -> epoch do último sinal virtual (1 por minuto)
+
+
+def rec_nome(rc):
+    return 'esticou %.1fσ · RSI %d · virada de %d tick%s · %s' % (rc['z'], rc['r'], rc['v'], '' if rc['v'] == 1 else 's', 'a favor da tendência' if rc['t'] == 't' else 'livre')
+
+
+def wil(w, n, z=1.96):
+    if n <= 0:
+        return 0.0
+    p = w / float(n)
+    return (p + z * z / (2 * n) - z * math.sqrt(p * (1 - p) / n + z * z / (4.0 * n * n))) / (1 + z * z / n)
+
+
+def _piso_deg(u, s):   # DEGRAU-NUVEM-V1 (igual aos outros robôs)
+    try:
+        D = float(u.get('D') or 0)
+        pico = float((s or {}).get('pico') or 0)
+    except Exception:
+        return 0.0
+    if D <= 0 or pico < D - 1e-9:
+        return 0.0
+    dp = int(u.get('dgp') or 0)
+    if dp > 0:
+        return round(math.floor(pico * dp + 1e-6) / 100.0 + 1e-9, 2)
+    return round(math.floor(pico / D + 1e-9) * D * 0.5 + 1e-9, 2)
+
+
+def _deg_sobe(u, s):
+    if float(u.get('D') or 0) <= 0:
+        return None
+    s['pico'] = max(float(s.get('pico') or 0), float(s.get('pl') or 0))
+    pz = _piso_deg(u, s)
+    if pz > float(s.get('piso') or 0) + 1e-9:
+        s['piso'] = pz
+        return pz
+    return None
+
+
+def _arrs(P, ini=0):
+    """z (desvio da média de 20), RSI de 14 e a inclinação da média de 120 ticks em cada ponto a partir de ini"""
+    n = len(P)
+    Z, R, T = [None] * n, [None] * n, [None] * n
+    if not n:
+        return Z, R, T
+    b = P[0]
+    S, Q, G, D = [0.0] * (n + 1), [0.0] * (n + 1), [0.0] * (n + 1), [0.0] * (n + 1)
+    for i, x in enumerate(P):
+        c = x - b
+        S[i + 1], Q[i + 1] = S[i] + c, Q[i] + c * c
+        d = x - P[i - 1] if i else 0.0
+        G[i + 1], D[i + 1] = G[i] + (d if d > 0 else 0.0), D[i] + (-d if d < 0 else 0.0)
+    for i in range(max(ini, max(JAN, RSI_N) + 1), n):
+        m = (S[i + 1] - S[i + 1 - JAN]) / JAN
+        var = (Q[i + 1] - Q[i + 1 - JAN]) / JAN - m * m
+        dp = math.sqrt(var) if var > 1e-12 else 1e-9
+        Z[i] = (P[i] - b - m) / dp
+        g, p = G[i + 1] - G[i + 1 - RSI_N], D[i + 1] - D[i + 1 - RSI_N]
+        R[i] = 100.0 if p <= 1e-12 else 100 - 100 / (1 + g / p)
+        if i >= 150:
+            T[i] = (S[i + 1] - S[i - 119]) - (S[i - 29] - S[i - 149])
+    return Z, R, T
+
+
+def _sinal(P, Z, R, T, i, rc):
+    """a receita dá sinal no tick i? devolve CALL/PUT ou None"""
+    j = i - rc['v'] + 1   # ponto da esticada (com virada de 2 ticks, a esticada foi no tick anterior)
+    if j < 2 or Z[j] is None:
+        return None
+    z, r = Z[j], R[j]
+    lo = 100 - rc['r']
+    if z >= rc['z'] and r >= rc['r'] and all(P[k] < P[k - 1] for k in range(j, i + 1)):
+        lado = 'PUT'
+    elif z <= -rc['z'] and r <= lo and all(P[k] > P[k - 1] for k in range(j, i + 1)):
+        lado = 'CALL'
+    else:
+        return None
+    if rc['t'] == 't':
+        t = T[i]
+        if t is None or (lado == 'PUT' and t >= 0) or (lado == 'CALL' and t <= 0):
+            return None
+    return lado
+
+
+def _res1m(E, P, i, lado):
+    """resultado de Sobe/Desce de 1 minuto entrando depois do tick i (entrada no tick seguinte, saída 60 s depois)"""
+    if i + 1 >= len(P):
+        return None
+    alvo = E[i + 1] + 60
+    for j in range(i + 2, min(len(P), i + 200)):
+        if E[j] >= alvo:
+            return P[j] > P[i + 1] if lado == 'CALL' else P[j] < P[i + 1]
+    return None
+
+
+def cat_mk(s):
+    """testa as 36 receitas no histórico do mercado (60% antigo / 40% novo) e escolhe a receita da vez"""
+    H = list(HIST[s])
+    if len(H) < 1500:
+        return {'ticks': len(H), 'best': None, 'ok': 0, 'tot': 0}
+    E, P = [x[0] for x in H], [x[1] for x in H]
+    Z, R, T = _arrs(P)
+    n = len(P)
+    h = int(.6 * n)
+    out, tot = [], 0
+    mz, mr = min(rc['z'] for rc in RECS), min(rc['r'] for rc in RECS)
+    cj = [j for j in range(160, n - 2) if Z[j] is not None and ((Z[j] >= mz and R[j] >= mr) or (Z[j] <= -mz and R[j] <= 100 - mr))]
+    cand = sorted(set(cj) | set(j + 1 for j in cj if j + 1 < n - 2))   # só os ticks perto de uma esticada
+    for rc in RECS:
+        nA = wA = nB = wB = 0
+        ult = -10 ** 9
+        for i in cand:
+            if E[i] - ult < 60:
+                continue
+            lado = _sinal(P, Z, R, T, i, rc)
+            if not lado:
+                continue
+            ok = _res1m(E, P, i, lado)
+            if ok is None:
+                continue
+            ult = E[i]
+            if i < h:
+                nA += 1
+                wA += 1 if ok else 0
+            else:
+                nB += 1
+                wB += 1 if ok else 0
+        tot += nA + nB
+        v = VIV.get(s + '|' + rc['id']) or {}
+        vn, vw = int(v.get('n') or 0), int(v.get('w') or 0)
+        pA = wA / float(nA) if nA else 0
+        pB = wB / float(nB) if nB else 0
+        aprov = nA >= RAPR['nA'] and pA >= RAPR['pA'] and nB >= RAPR['nB'] and pB >= RAPR['pB'] and wil(wA + wB + vw, nA + nB + vn) >= RAPR['sc'] and not (vn >= RAPR['nV'] and vw / float(vn) < RAPR['pV'])
+        out.append(dict(rc, nome=rec_nome(rc), nA=nA, pA=round(pA, 4), nB=nB, pB=round(pB, 4), vn=vn, vp=round(vw / float(vn), 4) if vn else 0,
+                        vr=str(v.get('r') or ''), sc=round(wil(wA + wB + vw, nA + nB + vn), 4), ok=aprov))
+    ap = sorted([x for x in out if x['ok']], key=lambda x: -x['sc'])
+    top = sorted(out, key=lambda x: -x['sc'])[:3]
+    return {'ticks': n, 'best': ap[0] if ap else None, 'ok': len(ap), 'tot': tot, 'top': top}
+
+
+def vivo_rec():
+    """entradas virtuais (sem dinheiro) de todas as receitas, ao vivo: confere o resultado de 1 minuto"""
+    agora = time.time()
+    for s in MERC:
+        H = list(HIST[s])[-200:]
+        if len(H) < 160:
+            continue
+        E, P = [x[0] for x in H], [x[1] for x in H]
+        Z, R, T = _arrs(P, len(P) - 3)
+        i = len(P) - 1
+        for rc in RECS:
+            k = s + '|' + rc['id']
+            if E[i] - VULT.get(k, 0) < 60:
+                continue
+            lado = _sinal(P, Z, R, T, i, rc)
+            if lado:
+                VULT[k] = E[i]
+                VPEND.append({'k': k, 's': s, 'lado': lado, 'e': E[i], 'p': P[i]})
+    for vp in list(VPEND):
+        H = HIST[vp['s']]
+        if not H or H[-1][0] < vp['e'] + 62:
+            if agora - vp['e'] > 600:
+                VPEND.remove(vp)
+            continue
+        L = list(H)
+        E, P = [x[0] for x in L], [x[1] for x in L]
+        try:
+            i = E.index(vp['e'])
+        except ValueError:
+            VPEND.remove(vp)
+            continue
+        ok = _res1m(E, P, i, vp['lado'])
+        VPEND.remove(vp)
+        if ok is None:
+            continue
+        v = VIV.setdefault(vp['k'], {'n': 0, 'w': 0, 'r': ''})
+        v['n'] += 1
+        v['w'] += 1 if ok else 0
+        v['r'] = (v['r'] + ('1' if ok else '0'))[-20:]
+    if len(VPEND) > 3000:
+        del VPEND[:len(VPEND) - 3000]
+
+
+def sinal_rec(sym, rc):
+    """a receita da vez dá sinal agora no mercado? (usa os ticks ao vivo)"""
+    L = [q for (e, q) in list(TICKS.get(sym) or [])]
+    if len(L) < 160:
+        return None
+    Z, R, T = _arrs(L, len(L) - 3)
+    return _sinal(L, Z, R, T, len(L) - 1, rc)
+
+
 class NuvemOrbita(object):
     def __init__(self):
         self.kv = KV()
@@ -124,6 +329,7 @@ class NuvemOrbita(object):
             self.trab = {}
             threading.Thread(target=self.leitor, daemon=True).start()
             threading.Thread(target=self.vigia, daemon=True).start()
+            threading.Thread(target=self.catalogo, daemon=True).start()   # ORBITA-RECEITA-V1
             log('threads no processo', self.pid)
 
     def cfg(self, conta):
@@ -200,6 +406,10 @@ class NuvemOrbita(object):
                 for i, s in enumerate(MERC):
                     mapa[i + 1] = s
                     ws.send(json.dumps({'ticks': s, 'subscribe': 1, 'req_id': i + 1}))
+                for i, s in enumerate(MERC):   # ORBITA-RECEITA-V1: histórico para o catalogador
+                    mapa[100 + i] = s
+                    ws.send(json.dumps({'ticks_history': s, 'end': 'latest', 'count': 5000, 'style': 'ticks', 'req_id': 100 + i}))
+                pags = {}
                 ws.settimeout(10)
                 EST['con'], EST['vistos'], EST['ws'] = time.time(), set(), ''
                 ult_ping, sem = time.time(), time.time()
@@ -219,6 +429,18 @@ class NuvemOrbita(object):
                     if not raw:
                         raise Exception('conexão fechada')
                     m = json.loads(raw)
+                    if m.get('msg_type') == 'history':   # ORBITA-RECEITA-V1
+                        hs = (m.get('echo_req') or {}).get('ticks_history') or mapa.get(m.get('req_id'))
+                        hh = m.get('history') or {}
+                        if hs in HIST and hh.get('prices'):
+                            HH = [(int(e), float(q)) for e, q in zip(hh.get('times') or [], hh.get('prices') or [])]
+                            if HH:
+                                resto = [x for x in HIST[hs] if x[0] > HH[-1][0]]
+                                HIST[hs] = deque(HH + resto, maxlen=21000)
+                                pags[hs] = pags.get(hs, 0) + 1
+                                if pags[hs] < 4 and len(HIST[hs]) < 19000:   # busca mais 5000 ticks para trás (até ~20.000)
+                                    ws.send(json.dumps({'ticks_history': hs, 'end': int(HIST[hs][0][0]) - 1, 'count': 5000, 'style': 'ticks', 'req_id': 200 + MERC.index(hs)}))
+                        continue
                     t = m.get('tick')
                     if not t or t.get('quote') is None:
                         continue
@@ -230,6 +452,8 @@ class NuvemOrbita(object):
                     if T and T[-1][0] >= ep:
                         continue
                     T.append((ep, float(t['quote'])))
+                    if not HIST[sym] or HIST[sym][-1][0] < ep:   # ORBITA-RECEITA-V1
+                        HIST[sym].append((ep, float(t['quote'])))
                     EST['ticks'] += 1
                     LTK[sym] = time.time()
                     EST.setdefault('vistos', set()).add(sym)
@@ -263,6 +487,33 @@ class NuvemOrbita(object):
             except Exception as e:
                 log('vigia', e)
             time.sleep(4)
+
+    def catalogo(self):   # ORBITA-RECEITA-V1: testa as receitas no histórico a cada 2 min e acompanha ao vivo sem dinheiro
+        ult = 0
+        while not EST['pausa'] and self.pid == os.getpid():
+            try:
+                if self.lider and self.lista():
+                    vivo_rec()
+                    if time.time() - ult > 120:
+                        ult = time.time()
+                        for s in MERC:
+                            CATM[s] = cat_mk(s)
+                        self.kv.jset(P + 'cat', {'t': int(time.time()), 'mk': CATM, 'rapr': RAPR}, ex=900)
+            except Exception as e:
+                log('catalogo', e)
+            time.sleep(2)
+
+    def ler(self, u, s, zmin, rext):   # ORBITA-RECEITA-V1: receita fixa (sensibilidade) ou a receita da vez do catalogador
+        if u.get('rcm') not in ('auto', 'misto'):
+            return leitura(s, zmin, rext)
+        rc = (CATM.get(s) or {}).get('best')
+        if not rc:
+            return leitura(s, zmin, rext) if u.get('rcm') == 'misto' else (0, None, 'sem receita aprovada')
+        f, _l, tx = leitura(s, rc['z'], rc['r'])
+        lado = sinal_rec(s, rc)
+        if lado:
+            return max(f, 95), lado, '🧪 receita da vez (%s) · %s' % (rc['nome'], tx)
+        return min(f, 94), None, tx
 
     # ---------- o agente ----------
     def para(self, conta, u, motivo):
@@ -330,7 +581,7 @@ class NuvemOrbita(object):
         zmin, rext, pausa = SENS.get(u.get('sens')) or SENS['equilibrado']
         fz, melhor = {}, None
         for s in u['mks']:
-            f, lado, tx = leitura(s, zmin, rext)
+            f, lado, tx = self.ler(u, s, zmin, rext)   # ORBITA-RECEITA-V1
             fz[s] = f
             if lado and (melhor is None or f > melhor[0]):
                 melhor = (f, s, lado, tx)
@@ -397,7 +648,7 @@ class NuvemOrbita(object):
             for m in u['mks']:
                 if m == g0.get('ex'):
                     continue
-                f2, l2, t2 = leitura(m, zmin, rext)
+                f2, l2, t2 = self.ler(u, m, zmin, rext)   # ORBITA-RECEITA-V1
                 if l2 and (cand is None or f2 > cand[0]):
                     cand = (f2, m, l2, t2)
             if not cand:
@@ -479,6 +730,15 @@ class NuvemOrbita(object):
             s['cl'] += 1
             u['ciclo'], u['prox'] = None, time.time() + 30
             return
+        _pz_ = _piso_deg(u, s)   # ORBITA-RECEITA-V1: trava em degraus
+        if _pz_ > 0:
+            _T_, _C_ = int(u.get('G') or 0) + 1, max(1, int(u.get('C') or 1))
+            _ult_ = (int(g['nivel']) % _T_ == _T_ - 1) and int(g.get('cic') or 1) >= _C_
+            _dgm_ = int(u.get('dgm') or 0)
+            if _dgm_ and not _ult_ and (float(s['pl']) - st < -1e-9 or (not int(g['nivel']) and float(s['pl']) <= _pz_ + 1e-9)):
+                return self.para(conta, u, '🪜 TRAVA EM DEGRAUS: parou e segurou o que tinha · a entrada de $%.2f não cabe no lucro da sessão (guardado +$%.2f) · resultado %s$%.2f' % (st, _pz_, '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
+            if (not _dgm_ or _ult_) and float(s['pl']) - st < _pz_ - 1e-9:
+                return self.para(conta, u, '🪜 TRAVA EM DEGRAUS: a entrada de $%.2f poderia descer abaixo dos +$%.2f guardados · resultado %s$%.2f' % (st, _pz_, '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
         if u.get('saldo') is not None and st > float(u['saldo']) + 1e-9:
             return self.para(conta, u, 'PARADO: saldo insuficiente para a entrada de $%.2f' % st)
         prm = {'contract_type': g['lado'], 'amount': st, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'duration': 1, 'duration_unit': 'm'}
@@ -534,6 +794,9 @@ class NuvemOrbita(object):
         won = pl > 0
         s, g = u.setdefault('sess', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'cw': 0, 'cl': 0}), u.get('ciclo') or {'nivel': 0, 'perda': 0.0, 'base': self.base(u), 'mk': ab['mk'], 'lado': ab['lado']}
         s['pl'], s['n'] = r2(s['pl'] + pl), s['n'] + 1
+        _pz_ = _deg_sobe(u, s)   # ORBITA-RECEITA-V1
+        if _pz_:
+            self.op_log(conta, {'t': int(time.time()), 'aviso': '🪜 Degrau: o lucro chegou a +$%.2f · o Órbita guarda +$%.2f (não faz entrada que possa descer abaixo disso)' % (s['pico'], _pz_)})
         self.dia(conta, pl)
         tipo = 'Aumento' if ab['lado'] == 'CALL' else 'Queda'
         self.op_log(conta, {'t': int(time.time()), 'mk': ab['mk'], 'nome': NOME[ab['mk']], 'tipo': tipo, 'st': ab['st'], 'pl': pl, 'g': ab.get('nivel') or 0, 'cid': ab['cid']})
@@ -587,6 +850,9 @@ class NuvemOrbita(object):
                 if u.get('cFim') == 'parar' and C > 1:
                     self.para(conta, u, 'PAROU: perdeu os %d ciclos de gale, como você escolheu · resultado %s$%.2f' % (C, '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
                     return 'parou'
+        if float(s.get('piso') or 0) > 0 and s['pl'] <= float(s['piso']) + 1e-9 and not int(u.get('dgm') or 0) and not u.get('ciclo'):   # ORBITA-RECEITA-V1
+            self.para(conta, u, '🪜 TRAVA EM DEGRAUS: o lucro voltou até o degrau guardado (+$%.2f) · resultado %s$%.2f' % (float(s['piso']), '+' if s['pl'] >= 0 else '−', abs(s['pl'])))
+            return 'parou'
         if W > 0 and s['pl'] >= W - 1e-9 and not u.get('ciclo'):
             self.para(conta, u, 'META BATIDA: +$%.2f em %d entradas' % (s['pl'], s['n']))
             return 'parou'
@@ -696,7 +962,10 @@ def register_nuvem_orbita(app):
             return jsonify({'ok': False, 'erro': 'coloque a perda máxima antes de ligar'}), 400
         if L < E:
             return jsonify({'ok': False, 'erro': 'a perda máxima precisa ser pelo menos o valor da entrada'}), 400
-        u = {'conf': int(num(cf.get('conf'), 0, 0, 5)), 'espc': None,   # NUVEM-ORBITA-CONF-V1
+        _dgp_ = int(num(cf.get('dgp'), 0, 0, 100))
+        u = {'D': num(cf.get('D'), 0, 0, 100000), 'dgp': _dgp_ if _dgp_ in (30, 50, 70, 80) else 0, 'dgm': 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0,   # ORBITA-RECEITA-V1
+             'rcm': cf.get('rcm') if cf.get('rcm') in ('auto', 'misto') else 'fixa',
+             'conf': int(num(cf.get('conf'), 0, 0, 5)), 'espc': None,   # NUVEM-ORBITA-CONF-V1
              'gan': 'nova' if cf.get('gan') == 'nova' else 'imediato',   # NUVEM-ORBITA-GALE-NOVA-V1
              'hit': int(num(cf.get('hit'), 0, 0, 5)), 'hitm': 'win' if cf.get('hitm') == 'win' else 'loss', 'hseq': 0, 'vab': None,   # NUVEM-ORBITA-HIT-V1
              'trava': int(num(cf.get('trava'), 0, 0, 90)), 'travaOn': False,   # NUVEM-ORBITA-TRAVA-V1: trava de lucro (% da meta)
@@ -719,6 +988,9 @@ def register_nuvem_orbita(app):
         nv.op_log(conta, {'t': int(time.time()), 'aviso': 'ÓRBITA LIGADO na conta %s · %s · entrada $%.2f · %s até %d gale(s) · meta %s · perda máxima $%.2f' % (
             info['tipo'].upper(), ', '.join(NOME[m] for m in mks), E, ('exato' if u['modo'] == 'exata' else '×%.1f' % u['M']), u['G'],
             ('$%.2f' % u['W']) if u['W'] else 'sem', L)})
+        if u['D'] > 0 or u['rcm'] != 'fixa':   # ORBITA-RECEITA-V1
+            nv.op_log(conta, {'t': int(time.time()), 'aviso': '⚙️ %s%s%s' % ({'auto': '🧪 Receita do catalogador: cada mercado usa a receita da vez (sem receita aprovada, o mercado fica de fora)', 'misto': '🧪 Receita do catalogador onde tem aprovada; nos outros mercados, a receita fixa (sensibilidade)'}.get(u['rcm'], 'Receita fixa (sensibilidade)'),
+                ' · 🪜 trava em degraus de $%.2f' % u['D'] if u['D'] > 0 else '', (' (%d%% do maior lucro)' % u['dgp']) if u['D'] > 0 and u['dgp'] else '')})
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-orbita/desligar', methods=['POST'])
@@ -771,7 +1043,7 @@ def register_nuvem_orbita(app):
         return jsonify({'ok': True, 'versao': VERSAO, 'cfg': publico(u) if u else None, 'ops': _ops_juntas(nv, conta, int(num(d.get('n'), 60, 1, 200))),
                         'dias': nv.dias(conta), 'px': nv.kv.jget(P + 'px', {}) or {}, 'motor': time.time() - mt < 60,
                         'robo_idade': int(time.time() - float(h)) if h else None, 'saldo': info.get('saldo'),
-                        'gcmp': nv.kv.jget(P + 'gcmp:' + conta, {}) or {}})
+                        'gcmp': nv.kv.jget(P + 'gcmp:' + conta, {}) or {}, 'cat': nv.kv.jget(P + 'cat', {}) or {}})   # ORBITA-RECEITA-V1
 
     @app.route('/api/admin/nuvem-orbita', methods=['GET'])
     def _nor_admin():
