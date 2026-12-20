@@ -19,7 +19,8 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, _nivel_plano, log as _log   # noqa
 
-VERSAO = 'NUVEM-CACADOR-V2.0'   # V2.0 CACADOR-V2: busca curta com muita amostra, entra depois de N LOSS pelo catálogo, quente agora, minhas estratégias do Prisma, lapidado monta sequências igual ao Prisma
+VERSAO = 'NUVEM-CACADOR-V3.0'   # V3.0 CACADOR-V3: mesa de padrões (até 5 prontos), prova antes de cada entrada (catálogo e ao vivo acima do empate real, quente nas últimas 10), confluência opcional, sem Prisma
+_V20 = 'NUVEM-CACADOR-V2.0'   # V2.0 CACADOR-V2: busca curta com muita amostra, entra depois de N LOSS pelo catálogo, quente agora, minhas estratégias do Prisma, lapidado monta sequências igual ao Prisma
 _V1 = 'NUVEM-CACADOR-V1.2'   # V1.2 CACADOR-LAPIDADO-V1: rigor 'Lapidado' (base + condições até perto de 100%, testado fora da montagem) · V1.1 CACADOR-TROCA-V2: cada LOSS conta para a troca, também no meio da recuperação (o gale segue no padrão novo)
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
@@ -1096,6 +1097,8 @@ class NuvemCacador(object):
         E = RIG[rig]
         minAc = float(u.get('minAc') or 50)
         hit = str(u.get('hit') or '0')
+        if u.get('v3'):   # CACADOR-V3: mesa de padrões com prova
+            return self.passo3(conta, c, u, rig, novos, mud, E, minAc, hit)
         p = self.escolhe(conta, u, rig)   # CACADOR: só o padrão da vez
         chg = mud or bool(u.pop('_chg', None))
         if not p:
@@ -1138,6 +1141,122 @@ class NuvemCacador(object):
         if not self.confirma(u, p, dg, px, m):
             return chg
         return self.compra(conta, c, u, p, E)
+
+    # ---------------- CACADOR-V3 ----------------
+    def be3(self, u, t):
+        """acerto necessário para empatar com o pagamento real daquele contrato (o aprendido nas compras, senão o típico)"""
+        ct = TIPOS[t][2]
+        try:
+            k = float(((u.get('pay') or {}).get(ct) or {}).get('k') or 0)
+        except Exception:
+            k = 0
+        if not k:
+            k = 0.80 if t in ('RISE', 'FALL') else 0.85
+        return 1.0 / (1.0 + k)
+
+    def prova(self, u, p, rig):
+        """a prova do padrão: catálogo e ao vivo acima do empate real, e quente agora"""
+        b = self.be3(u, p['t'])
+        v = DV[p.get('rg') or rig].get(p['id']) or {}
+        vn = int(v.get('n') or 0)
+        vp = v['w'] / float(vn) if vn else 0
+        cat = float(p.get('pA') or 0) >= b + .02 and float(p.get('pB') or 0) >= b and int(p.get('nA') or 0) + int(p.get('nB') or 0) >= 40
+        viv = vn >= 15 and vp >= b + .01
+        rr = str(v.get('r') or '')
+        qt = int(u.get('qt') or 0)
+        if qt:
+            q = len(rr) >= 10 and 100.0 * rr.count('1') / len(rr) >= qt
+        else:
+            r10 = rr[-10:]
+            q = len(r10) >= 6 and r10.count('1') >= math.ceil(.6 * len(r10))
+        return {'cat': cat, 'viv': viv, 'q': q, 'b': b, 'vp': vp, 'vn': vn, 'r10': rr[-10:]}
+
+    def passo3(self, conta, c, u, rig, novos, mud, E, minAc, hit):
+        s, agora = u['sess'], time.time()
+        q = u.setdefault('quar', {})
+        for k in [k for k, t in q.items() if t < agora]:
+            q.pop(k, None)
+        L = sorted(self.fila(u), key=lambda p: -p.get('sc', 0))
+        K = int(u.get('mesaN') or 5)
+        mesa, permk, ncat, nviv = [], {}, 0, 0
+        for p in L:
+            pr = self.prova(u, p, rig)
+            ncat += 1 if pr['cat'] else 0
+            nviv += 1 if (pr['cat'] and pr['viv']) else 0
+            if not (pr['cat'] and pr['viv']):
+                continue
+            if permk.get(p['s'], 0) >= 2 or len(mesa) >= K:
+                continue
+            permk[p['s']] = permk.get(p['s'], 0) + 1
+            mesa.append((p, pr))
+        u['mesa'] = [{'id': p['id'], 'mk': p['mk'], 's': p['s'], 'pad': nome_ctx(p['c']), 't': p['t'], 'sc': p.get('sc', 0), 'vp': round(pr['vp'], 4), 'vn': pr['vn'],
+                      'be': round(pr['b'], 4), 'q': pr['q'], 'r10': pr['r10']} for p, pr in mesa]
+        tv = u.setdefault('trav', {})
+        chg = mud or bool(u.pop('_chg', None))
+        if not mesa:
+            tv.update({'cat': ncat > 0, 'viv': False, 'q': None, 'conf': None})
+            t = '🔎 montando a mesa: %d padrão(ões) aprovado(s) na fila · %d acima do empate no catálogo · %d também ao vivo (precisa 15+ aparições acima do empate)' % (len(L), ncat, nviv)
+            if u.get('fase') != t:
+                u['fase'], chg = t, True
+            return chg
+        t = '🎯 mesa com %d padrão(ões) provado(s): %s · entra no primeiro que aparecer%s' % (
+            len(mesa), ' | '.join('%s · %s → %s' % (p['mk'], nome_ctx(p['c']), TIPOS[p['t']][0]) for p, pr in mesa[:3]) + (' …' if len(mesa) > 3 else ''),
+            (' · recuperação %d' % int(s.get('seq') or 0)) if int(s.get('seq') or 0) else '')
+        if u.get('fase') != t and not str(u.get('fase') or '').startswith('⏸'):
+            u['fase'], chg = t, True
+        tv.update({'cat': True, 'viv': True})
+        for p, pr in mesa:
+            m = p['s']
+            if m not in novos:
+                continue
+            with LK:
+                dg, px = list(MK[m]['dg']), list(MK[m]['px'])
+            if len(dg) < 4 or len(dg) != len(px):
+                continue
+            o = set(ctx(dg, px, len(dg) - 1))
+            if not ativo(p, dg, px, len(dg) - 1, o):
+                continue
+            nome = '%s · %s → %s' % (p['mk'], nome_ctx(p['c']), TIPOS[p['t']][0])
+            if not pr['q']:
+                tv['q'] = False
+                u['fase'], chg = '🧊 apareceu %s, mas está frio agora (%s nas últimas 10): não entrou' % (nome, pr['r10'].count('1') if pr['r10'] else 0), True
+                continue
+            tv['q'] = True
+            v = DV[p.get('rg') or rig].get(p['id']) or {}
+            if minAc > 50 and not (v.get('n') and 100.0 * v['w'] / v['n'] >= minAc - 1e-9):
+                continue
+            if not int(s.get('seq') or 0) and hit != '0':
+                qh = int(hit[1:] or 0)
+                ser = int(v.get('sw' if hit[0] == 'w' else 'sl') or 0)
+                desde = int(v.get('n') or 0) - int((u.get('hr') or {}).get(p['id'], -10 ** 9))
+                if min(ser, desde) < qh:
+                    continue
+            hh = int(p.get('h') or 0) if (u.get('ah') and hit == '0') else 0
+            if hh and not int(s.get('seq') or 0):
+                desde = int(v.get('n') or 0) - int((u.get('hr') or {}).get(p['id'], -10 ** 9))
+                if min(int(v.get('sl') or 0), desde) < hh:
+                    continue
+            nconf = 0
+            if u.get('conf2'):
+                outros = [x for x in L if x['s'] == m and x['t'] == p['t'] and x['id'] != p['id'] and x['c'] != p['c'] and ativo(x, dg, px, len(dg) - 1, o) and self.prova(u, x, rig)['cat']]
+                nconf = len(outros)
+                if not outros:
+                    tv['conf'] = False
+                    u['fase'], chg = '🤝 apareceu %s, mas sem um 2º padrão confirmando no mesmo tick: não entrou' % nome, True
+                    continue
+                tv['conf'] = True
+            else:
+                tv['conf'] = None
+            if not self.confirma(u, p, dg, px, m):
+                continue
+            if (u.get('vez') or {}).get('id') != p['id']:
+                u['vez_l'] = 0
+            u['vez'] = dict(p)
+            self.op_log(conta, {'t': int(agora), 'aviso': '🎯 Entrada provada: %s · catálogo %d%%/%d%% · ao vivo %d%% em %d (precisa %d%%) · quente %d/%d%s' % (
+                nome, round(100 * p['pA']), round(100 * p['pB']), round(100 * pr['vp']), pr['vn'], round(100 * pr['b']), pr['r10'].count('1'), len(pr['r10']),
+                (' · confluência com %d padrão(ões)' % nconf) if nconf else '')})
+            return self.compra(conta, c, u, p, E)
+        return chg
 
     def escolhe(self, conta, u, rig):
         """CACADOR: mantém o padrão da vez enquanto ele estiver aprovado; senão pega o de maior nota da fila"""
@@ -1405,7 +1524,7 @@ def sinais2(rig, ct, n=14, mks=None, fonte='cat', ests=None, qt=0):   # CACADOR-
             L += [p for p in PADS['u'][m] if p.get('k') in ok and ('todos' in ok[p['k']] or m in ok[p['k']])]
         for p in L:
             v = DV[p.get('rg') or rig].get(p['id']) or {}
-            out.append(dict(p, nome=TIPOS[p['t']][0], pad=nome_ctx(p['c']), vn=int(v.get('n') or 0), vp=round(v['w'] / float(v['n']), 4) if v.get('n') else 0,
+            out.append(dict(p, be=round(1.0 / (1.0 + (0.80 if p['t'] in ('RISE', 'FALL') else 0.85)), 4), nome=TIPOS[p['t']][0], pad=nome_ctx(p['c']), vn=int(v.get('n') or 0), vp=round(v['w'] / float(v['n']), 4) if v.get('n') else 0,   # CACADOR-V3
                             ativo=bool(cx is not None and ativo(p, dg, px, len(dg) - 1, cx)), qr=str(v.get('r') or ''), qq=quente(v), frio=bool(qt and p['st'] == 'pronto' and quente(v) < qt)))
     out.sort(key=lambda x: (0 if (x['st'] == 'pronto' and not x['frio']) else 1, -x.get('sc', 0)))
     return out[:n], len(out)
@@ -1530,8 +1649,12 @@ def register_nuvem_cacador(app):
              'saldo': float(info['saldo']) if info.get('saldo') is not None else None, 'hr': {}, 'pay': nv.cfg(conta).get('pay') or {},
              'troca': int(num(cf.get('troca'), 2, 1, 3)), 'mks': [m for m in (cf.get('mks') or MERC) if m in MERC] or list(MERC), 'vez': None, 'vez_l': 0, 'quar': {}}   # CACADOR
         u['rig'] = cf.get('rig') if cf.get('rig') in RIGS_OK else 'alto'   # CACADOR-V2
-        u['fonte'] = cf.get('fonte') if cf.get('fonte') in ('cat', 'u', 'duas') else 'cat'
-        u['ests'] = le_ests(cf.get('ests')) if u['fonte'] != 'cat' else []
+        u['fonte'] = 'cat'   # CACADOR-V3: o Caçador usa só os padrões que ele mesmo acha (nada do Prisma)
+        u['v3'] = 1
+        u['mesaN'] = int(num(cf.get('mesa'), 5, 1, 5)) if int(num(cf.get('mesa'), 5, 1, 5)) in (1, 3, 5) else 5
+        u['conf2'] = 1 if cf.get('conf2') in (1, True, '1') else 0
+        u['mesa'], u['trav'] = [], {}
+        u['ests'] = []
         if u['fonte'] != 'cat' and not u['ests']:
             return jsonify({'ok': False, 'erro': 'nenhuma estratégia do Prisma veio da página: monte ou ligue uma no Alpha Prisma (Minhas estratégias) ou escolha a fonte Catalogador'}), 400
         u['qt'] = int(num(cf.get('qt'), 0, 0, 80)) if int(num(cf.get('qt'), 0, 0, 80)) in (55, 60, 65, 70) else 0
@@ -1550,6 +1673,7 @@ def register_nuvem_cacador(app):
         nv.garante()
         nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 CAÇADOR LIGADO NA NUVEM · conta %s · entrada %s · meta %s · limite %s · rigor %s · troca depois de %d LOSS' % (
             info['tipo'].upper(), w2(stake), w2(meta), w2(stop), {'normal': 'Normal', 'alto': 'Alto', 'max': 'Máximo', 'lap': 'Lapidado', 'c100': 'Curtos leves', 'c150': 'Curtos', 'c200': 'Curtos fortes'}.get(u['rig'], u['rig']), u['troca'])})
+        nv.op_log(conta, {'t': int(time.time()), 'aviso': '🧪 V3: mesa de até %d padrão(ões) · só entra com a prova (catálogo e ao vivo acima do empate real, quente nas últimas 10)%s' % (u['mesaN'], ' · confluência de 2 padrões' if u['conf2'] else '')})   # CACADOR-V3
         nv.op_log(conta, {'t': int(time.time()), 'aviso': '⚙️ Fonte: %s%s%s' % ({'cat': 'Catalogador', 'u': 'Minhas estratégias do Prisma (%d)' % len(u['ests']), 'duas': 'Catalogador + minhas estratégias (%d)' % len(u['ests'])}[u['fonte']],
             (' · quente agora: só usa padrão com %d%%+ nas últimas 20 aparições' % u['qt']) if u['qt'] else '', ' · entra depois de LOSS quando o catálogo mostrar que vale' if u['ah'] else '')})   # CACADOR-V2
         return jsonify({'ok': True, 'cfg': publico(u)})
