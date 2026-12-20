@@ -21,6 +21,7 @@ NOMES = {
     'nuvem_ponte': ('Alpha Ponte', '/bot-ponte.html'), 'nuvem_sentinelas': ('Alpha Sentinelas', '/bot-sentinelas.html'),
     'nuvem_espectro': ('Alpha Espectro', '/bot-espectro.html'),
     'nuvem_cacador': ('Alpha Caçador', '/bot-cacador.html'),   # OPERANDO-CACADOR-V1
+    'nuvem_sniper': ('Alpha Sniper', '/bot-sniper.html'),   # ADMIN-SNIPER-V1
 }
 ROTULO = {   # nomes amigáveis das chaves de configuração mais comuns
     'ent': 'Entrada', 'E': 'Entrada', 'stake': 'Entrada', 'base': 'Entrada', 'gm': 'Gales', 'G': 'Gales', 'gales': 'Gales', 'gmax': 'Gales',
