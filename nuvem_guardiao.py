@@ -23,7 +23,7 @@ except Exception:   # pragma: no cover
 import sala_precisao as SP
 import nuvem_precisao as NP
 
-VERSAO = 'NUVEM-GUARDIAO-V2.3'   # V2.3: DESENCONTRAR DA SALA (opcional): entra 1 tick depois do sinal e faz os próprios gales tick a tick, pelo resultado do próprio contrato · V2.2: trava em degraus estrita (não entra se a perda daquela entrada levaria o lucro abaixo do garantido) · V2.1: painel do Guardião no admin · V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
+VERSAO = 'NUVEM-GUARDIAO-V2.4'   # V2.4: trava em degraus com % do pico e 'so antes do ultimo gale' (GUARDIAO-DEGRAU-PCT-V1) · V2.3: DESENCONTRAR DA SALA (opcional): entra 1 tick depois do sinal e faz os próprios gales tick a tick, pelo resultado do próprio contrato · V2.2: trava em degraus estrita (não entra se a perda daquela entrada levaria o lucro abaixo do garantido) · V2.1: painel do Guardião no admin · V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
 P = 'nuvem_gd:'
 BRT = timezone(timedelta(hours=-3))
 FILAS = ['pi', 'ou', 'o3', 'o4', 'sd', 'df']
@@ -191,7 +191,25 @@ def liga_par_impar(nv):
 def piso_degrau(u):
     D = float(u.get('degrau') or 0)
     pico = float((u.get('sessao') or {}).get('pico') or 0)
-    return r2(math.floor(pico / D + 1e-9) * D * 0.5) if D > 0 else 0.0
+    if D <= 0 or pico < D - 1e-9:
+        return 0.0
+    dp = int(u.get('dgp') or 0)   # GUARDIAO-DEGRAU-PCT-V1: com %, a partir de D guarda essa % do maior lucro e vai subindo junto
+    if dp > 0:
+        return r2(math.floor(pico * dp + 1e-6) / 100.0)
+    return r2(math.floor(pico / D + 1e-9) * D * 0.5)
+
+
+def degrau_barra(u, Pl, st, ult, novo):
+    """GUARDIAO-DEGRAU-PCT-V1 · True = a trava em degraus nao deixa esta entrada
+    dgm=0: toda entrada (SG, gale, parcela) confere: Pl - st >= piso
+    dgm=1: so o ULTIMO gale do ciclo confere o piso; antes dele o gale so entra se o lucro cobrir (Pl - st >= 0);
+           num sinal novo para se o lucro ja voltou ao guardado"""
+    pz = piso_degrau(u)
+    if pz <= 0:
+        return False
+    if not int(u.get('dgm') or 0) or ult:
+        return Pl - st < pz - 1e-9
+    return Pl - st < -1e-9 or (novo and Pl <= pz + 1e-9)
 
 
 def banca(u):
@@ -695,7 +713,8 @@ class NuvemGuardiao(object):
             threading.Thread(target=self.para, args=(conta, '⛔ a próxima entrada ($%.2f) passaria do seu limite de perda ($%.2f) · resultado %s' % (st, sl, f2(Pl))), daemon=True).start()
             return
         pz = piso_degrau(u)
-        if pz > 0 and Pl - st < pz - 1e-9:   # V2.2 DEGRAU-ESTRITO: nenhuma entrada (SG, gale ou parcela) pode levar o lucro abaixo do garantido
+        _ult = g >= int(cc.get('gmax') or 0)   # GUARDIAO-DEGRAU-PCT-V1: ultimo gale do ciclo
+        if degrau_barra(u, Pl, st, _ult, g == 0):   # V2.2 DEGRAU-ESTRITO: nenhuma entrada (SG, gale ou parcela) pode levar o lucro abaixo do garantido
             u['ciclo'] = {}
             self.salva(conta, u)
             self.liga(conta, False)
@@ -747,7 +766,7 @@ class NuvemGuardiao(object):
             u['ciclo'] = {}
             u['pararCiclo'] = '⛔ o G%d ($%.2f) passaria do seu limite de perda ($%.2f)' % (g, st, sl)
             return
-        if pz > 0 and Pl - st < pz - 1e-9:
+        if degrau_barra(u, Pl, st, g >= int(cc.get('gmax') or 0), False):   # GUARDIAO-DEGRAU-PCT-V1
             u['ciclo'] = {}
             u['pararCiclo'] = '🔒 TRAVA EM DEGRAUS: o G%d de $%.2f poderia levar o lucro abaixo do garantido (%s)' % (g, st, f2(pz))
             return
@@ -951,6 +970,9 @@ def register_nuvem_guardiao(app, sala):
                   'recL': int(num(cf.get('recL'), 0, 0, 6)), 'Gr': int(num(cf.get('Gr'), -1, -1, 3)),
                   'somM': 'entrada' if cf.get('somM') == 'entrada' else 'sinal', 'somE': 'sala' if cf.get('somE') == 'sala' else 'todas',
                   'som': {'cnt': {}, 'arm': [], 'ks': []}, 'pul': 0, 'vl': 0, 'avR': 0, 'des': 1 if str(cf.get('des') or '0') in ('1', 'true', 'True') else 0})   # V2.3
+        _dp = int(num(cf.get('dgp'), 0, 0, 100))
+        u['dgp'] = _dp if _dp in (30, 50, 70, 80, 90) else 0   # GUARDIAO-DEGRAU-PCT-V1: guarda % do pico
+        u['dgm'] = 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0   # so confere antes do ultimo gale
         if d.get('forca'):
             u['cicd'] = 0
         u['base_pct'] = num(cf.get('Pp'), 0, 0, 20) if cf.get('Em') == 'pct' else 0
