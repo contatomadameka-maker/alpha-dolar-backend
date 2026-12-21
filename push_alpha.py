@@ -32,6 +32,7 @@ ROBOS = [
     ('nuvem_clique2', 'NuvemClique2', 'clique2', 'Alpha Clique 2.0', '/bot-clique2.html'),
     ('nuvem_orbita', 'NuvemOrbita', 'orbita', 'Alpha Órbita', '/bot-orbita.html'),
     ('nuvem_sniper', 'NuvemSniper', 'sniper', 'Alpha Sniper', '/bot-sniper.html'),   # PUSH-SNIPER-V1
+    ('nuvem_dgt', 'NuvemDgt', 'dgt', 'Alpha Dígitos', '/bot-digitos.html'),   # PUSH-DGT-V1
     ('nuvem_visao', 'NuvemVisao', 'visao', 'Alpha Visão', '/bot-visao.html'),
     ('nuvem_pulso', 'NuvemPulso', 'pulso', 'Alpha Pulso', '/bot-pulso.html'),
     ('nuvem_auto', 'NuvemAuto', 'auto', 'Alpha Automação', '/bot-automacao.html'),
