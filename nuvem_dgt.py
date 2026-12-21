@@ -23,7 +23,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-DGT-V1'
+VERSAO = 'NUVEM-DGT-V1.1'   # V1.1 DGT-SOMBRA-V2: o resultado de cada entrada simulada vai para a página
 MERC = ['1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V', 'R_10', 'R_25', 'R_50', 'R_75', 'R_100']
 NOME = {'R_10': 'Volatility 10', 'R_25': 'Volatility 25', 'R_50': 'Volatility 50', 'R_75': 'Volatility 75', 'R_100': 'Volatility 100',
         '1HZ10V': 'Volatility 10 (1s)', '1HZ25V': 'Volatility 25 (1s)', '1HZ50V': 'Volatility 50 (1s)', '1HZ75V': 'Volatility 75 (1s)', '1HZ100V': 'Volatility 100 (1s)'}
@@ -731,6 +731,8 @@ class NuvemDgt(object):
                 u['vLoss'] = 0 if ok else int(u.get('vLoss') or 0) + 1
                 u['vN'], u['vW'] = int(u.get('vN') or 0) + 1, int(u.get('vW') or 0) + (1 if ok else 0)
                 u['vPend'] = None
+                u['simR'] = (str(u.get('simR') or '') + ('1' if ok else '0'))[-20:]   # DGT-SOMBRA-V2: a página mostra cada simulação
+                u['simU'] = {'l': vp, 'd': dd, 'ok': ok, 't': int(agora)}
                 if u['vLoss'] >= int(u.get('sbN') or 3):
                     u['sfase'] = 'real'
                     sess['cd'], sess['g'], sess['perdaSeq'] = 0, 0, 0.0
@@ -875,6 +877,7 @@ class NuvemDgt(object):
             u['bcache'] = None
             if u.get('exec') == 'sombra':
                 u['sfase'], u['vLoss'], u['vPend'] = 'sombra', 0, None
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '👁 Sequência fechada: volta a simular até %d perdas seguidas' % int(u.get('sbN') or 3)})
         sess['cd'] = 1 if sess['g'] > 0 else max(1, int(u.get('iv') or 1))
         self.fase(u, 'WIN' if won else 'LOSS', '%s%s · %s' % (('saiu %d · ' % saiu) if saiu is not None else '', lado_nome(ab['l']), _f(pl)))
         pz = _deg_sobe(u, sess)
