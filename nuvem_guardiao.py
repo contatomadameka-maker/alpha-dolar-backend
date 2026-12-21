@@ -23,7 +23,7 @@ except Exception:   # pragma: no cover
 import sala_precisao as SP
 import nuvem_precisao as NP
 
-VERSAO = 'NUVEM-GUARDIAO-V2.5'   # V2.5: Sala do Acumulador no rodizio (GUARDIAO-ACU-V1) · V2.4: trava em degraus com % do pico e 'so antes do ultimo gale' (GUARDIAO-DEGRAU-PCT-V1) · V2.3: DESENCONTRAR DA SALA (opcional): entra 1 tick depois do sinal e faz os próprios gales tick a tick, pelo resultado do próprio contrato · V2.2: trava em degraus estrita (não entra se a perda daquela entrada levaria o lucro abaixo do garantido) · V2.1: painel do Guardião no admin · V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
+VERSAO = 'NUVEM-GUARDIAO-V2.6'   # V2.6: rodizio por sala quente, opcional (GUARDIAO-QUENTE-V1) · V2.5: Sala do Acumulador no rodizio (GUARDIAO-ACU-V1) · V2.4: trava em degraus com % do pico e 'so antes do ultimo gale' (GUARDIAO-DEGRAU-PCT-V1) · V2.3: DESENCONTRAR DA SALA (opcional): entra 1 tick depois do sinal e faz os próprios gales tick a tick, pelo resultado do próprio contrato · V2.2: trava em degraus estrita (não entra se a perda daquela entrada levaria o lucro abaixo do garantido) · V2.1: painel do Guardião no admin · V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
 P = 'nuvem_gd:'
 BRT = timezone(timedelta(hours=-3))
 FILAS = ['pi', 'ou', 'o3', 'o4', 'sd', 'df']
@@ -744,6 +744,16 @@ class NuvemGuardiao(object):
                 return
             if not som_liberado(u, fila):
                 return
+            if int(u.get('qtN') or 0) > 0:   # GUARDIAO-QUENTE-V1: rodizio so nas salas quentes (acima do empate nos ultimos N ciclos)
+                qok, qw, qn, qbe = self.quente(u, fila)
+                av = u.setdefault('qtAv', {})
+                if bool(av.get(fila, True)) != bool(qok):
+                    av[fila] = bool(qok)
+                    self.op_log(conta, {'t': int(time.time()), 'aviso': ('🔥 %s voltou a ficar quente: %d de %d ciclos (empate %.1f%%) · volta ao rodízio' if qok else
+                                                                           '🧊 %s está fria: %d de %d ciclos (empate %.1f%%) · fora do rodízio até esquentar') % (NOME.get(fila, fila), qw, qn, qbe * 100)})
+                    self.salva(conta, u)
+                if not qok:
+                    return
             div = float(u.get('div') or 0)
             if div > 0:   # V2: antes de recuperar: esperar N LOSS da sala e/ou pular N sinais
                 rl = int(u.get('recL') or 0)
@@ -836,6 +846,47 @@ class NuvemGuardiao(object):
             job['t'] = float(job['t']) + (1.0 if str(ev['sym']).startswith('1HZ') else 2.0)
             job['adiar'] = True
         self.trabalhador(conta).q.put(job)
+
+    def be_ciclo(self, u, fila):
+        """GUARDIAO-QUENTE-V1: acerto de CICLO que empata nesta sala (entrada 1 + gales da sala, recuperando e ganhando a entrada)"""
+        pm = float((u.get('pm') or {}).get(fila) or PM0.get(fila) or 0.8)
+        if fila == 'acu':
+            gm = int(u.get('Ga') if u.get('Ga') is not None else 1)
+        else:
+            try:
+                gm = int(self.sala.filas[fila].cfg().get('gmax'))
+            except Exception:
+                gm = GTOP.get(fila, 3)
+            gm = min(gm, int(u.get('G') or 0)) if fila != 'pi' else min(3, int(u.get('G') or 0))
+        tot = 0.0
+        for k in range(max(0, gm) + 1):
+            st = 1.0 if k == 0 else (tot + pm) / pm
+            tot += st
+        return tot / (tot + pm)
+
+    def quente(self, u, fila):
+        """GUARDIAO-QUENTE-V1: a sala esta acima do empate nos ultimos N ciclos? (ok, acertos, n, empate) · cache 15 s"""
+        N = int(u.get('qtN') or 0)
+        if N <= 0:
+            return True, 0, 0, 0.0
+        ch = '%s:%d:%s:%s' % (fila, N, u.get('G'), u.get('Ga'))
+        c = getattr(self, '_qtc', {}).get(ch)
+        if c and time.time() - c[0] < 15:
+            return c[1]
+        sq = ''
+        for i in range(4):
+            sq += self.res_dia(fila, (datetime.now(BRT) - timedelta(days=i)).strftime('%Y-%m-%d'))
+            if len(sq) >= N:
+                break
+        sq = sq[:N]
+        be = self.be_ciclo(u, fila)
+        n, w = len(sq), sq.count('W')
+        ok = True if n < min(N, 10) else (w / float(n) >= be - 1e-9)   # sem historico suficiente: nao bloqueia
+        r = (ok, w, n, be)
+        if not hasattr(self, '_qtc'):
+            self._qtc = {}
+        self._qtc[ch] = (time.time(), r)
+        return r
 
     def acu_res(self, u, conta, p, pl):
         """GUARDIAO-ACU-V1: resultado do proprio contrato no acumulador. WIN fecha o ciclo; LOSS espera o proximo sinal da sala para o gale"""
@@ -1066,6 +1117,13 @@ def register_nuvem_guardiao(app, sala):
                 out[fl] = x
             except Exception as e:
                 out[fl] = {'ligada': False, 'fase': 'erro', 'erro': str(e)[:60]}
+        if u and int(u.get('qtN') or 0) > 0:   # GUARDIAO-QUENTE-V1: mostra quente/fria em cada sala
+            for fl, x in out.items():
+                try:
+                    q = nv.quente(u, fl)
+                    x['qt'] = {'ok': q[0], 'w': q[1], 'n': q[2], 'be': round(q[3], 4)}
+                except Exception:
+                    pass
         return out
 
     @app.route('/api/nuvem-guardiao/acesso', methods=['POST'])
@@ -1142,6 +1200,8 @@ def register_nuvem_guardiao(app, sala):
         u['dgm'] = 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0   # so confere antes do ultimo gale
         u['Ga'] = int(num(cf.get('Ga'), 1, 0, 3))   # GUARDIAO-ACU-V1: gales no acumulador
         u['acuP'] = 'div' if cf.get('acuP') == 'div' else 'assume'
+        _q = int(num(cf.get('qtN'), 0, 0, 100))
+        u['qtN'], u['qtAv'] = (_q if _q in (10, 20, 30, 50) else 0), {}   # GUARDIAO-QUENTE-V1: rodizio por sala quente (0 = desligado)
         if d.get('forca'):
             u['cicd'] = 0
         u['base_pct'] = num(cf.get('Pp'), 0, 0, 20) if cf.get('Em') == 'pct' else 0
@@ -1174,6 +1234,8 @@ def register_nuvem_guardiao(app, sala):
             partes.append('antes de recuperar: ' + ' e '.join(([('pula %d sinal(is)' % u['pulo'])] if u['pulo'] else []) + ([('espera %d LOSS da sala' % u['recL'])] if u['recL'] else [])))
         if u['Gr'] >= 0 and u['Gr'] != G:
             partes.append(('recuperação até G%d' % u['Gr']) if u['Gr'] else 'recuperação sem gale')
+        if u.get('qtN'):   # GUARDIAO-QUENTE-V1
+            partes.append('só salas quentes (acima do empate nos últimos %d ciclos)' % u['qtN'])
         if 'acu' in mot:   # GUARDIAO-ACU-V1
             partes.append('Acumulador: entrada $%.2f, %s, ciclo perdido %s' % (max(1.0, u['base']), ('até G%d' % u['Ga']) if u['Ga'] else 'sem gale',
                           'vira dívida paga nas salas de dígitos' if u['acuP'] == 'div' else 'fica assumido'))
