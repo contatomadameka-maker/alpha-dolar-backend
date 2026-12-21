@@ -23,7 +23,7 @@ except Exception:   # pragma: no cover
 import sala_precisao as SP
 import nuvem_precisao as NP
 
-VERSAO = 'NUVEM-GUARDIAO-V2.4'   # V2.4: trava em degraus com % do pico e 'so antes do ultimo gale' (GUARDIAO-DEGRAU-PCT-V1) · V2.3: DESENCONTRAR DA SALA (opcional): entra 1 tick depois do sinal e faz os próprios gales tick a tick, pelo resultado do próprio contrato · V2.2: trava em degraus estrita (não entra se a perda daquela entrada levaria o lucro abaixo do garantido) · V2.1: painel do Guardião no admin · V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
+VERSAO = 'NUVEM-GUARDIAO-V2.5'   # V2.5: Sala do Acumulador no rodizio (GUARDIAO-ACU-V1) · V2.4: trava em degraus com % do pico e 'so antes do ultimo gale' (GUARDIAO-DEGRAU-PCT-V1) · V2.3: DESENCONTRAR DA SALA (opcional): entra 1 tick depois do sinal e faz os próprios gales tick a tick, pelo resultado do próprio contrato · V2.2: trava em degraus estrita (não entra se a perda daquela entrada levaria o lucro abaixo do garantido) · V2.1: painel do Guardião no admin · V2: Par/Ímpar no rodízio, sombra por entrada (SG) ou sinal inteiro e por sala, só Over/só Under, pular N sinais e esperar N LOSS da sala antes de recuperar, gales na recuperação
 P = 'nuvem_gd:'
 BRT = timezone(timedelta(hours=-3))
 FILAS = ['pi', 'ou', 'o3', 'o4', 'sd', 'df']
@@ -32,6 +32,62 @@ PM0 = dict(NP.PM0, pi=0.83)
 PM_LIM = dict(NP.PM_LIM, pi=(0.5, 1.0))
 GTOP = dict(NP.GTOP, pi=3)
 r2, ceil2, f2 = NP.r2, NP.ceil2, NP.f2
+# GUARDIAO-ACU-V1: Sala do Acumulador no rodizio (so entrada + gales proprios; nunca recupera divida; ciclo perdido = perda assumida ou divida paga nas salas de digitos)
+try:
+    import sala_acumulador as SA
+except Exception:   # pragma: no cover
+    try:
+        from backend import sala_acumulador as SA   # noqa
+    except Exception:
+        SA = None
+ACU_G = float(getattr(SA, 'G', 0.03))
+ACU_N = int(getattr(SA, 'N', 5))
+PM_ACU = (math.pow(1 + ACU_G, ACU_N) - 1) * 0.97   # take profit com folga (igual ao robo da sala)
+FILAS.append('acu')
+NOME['acu'] = 'Acumulador'
+PM0['acu'], PM_LIM['acu'], GTOP['acu'] = PM_ACU, (0.0, 9.9), 3
+ACU_EV = P + 'acu_ev'
+
+
+def acu_ligada(kv):
+    try:
+        a = kv.jget('sala_acu:agora') or {}
+        return bool(a) and time.time() - float(a.get('t') or 0) < 30
+    except Exception:
+        return False
+
+
+def liga_acumulador(nv):
+    """o motor da sala do Acumulador roda no servidor principal e o Guardiao no servico das salas:
+    o sinal vai por uma fila no Redis (principal empurra, o Guardiao le com blpop)"""
+    if SA is None:
+        return False
+    import json as _json
+
+    def empurra(ev):
+        try:
+            r = nv.kv._r
+            if r is None:
+                return
+            r.rpush(ACU_EV, _json.dumps(ev))
+            r.ltrim(ACU_EV, -30, -1)
+            r.expire(ACU_EV, 90)
+        except Exception as e:
+            log('acu empurra', e)
+
+    def no_sinal(s):
+        empurra({'ev': 'entra', 'tipo': 'acu', 'k': 'acu:%s' % s.get('id'), 'g': int(s.get('lvl') or 0), 'sym': s.get('mk') or getattr(SA, 'MK', '1HZ25V'),
+                 'lado': 'ACU', 'gmax': int(getattr(SA, 'GMAX', 2)), 't': time.time()})
+
+    def no_res(x):
+        empurra({'ev': 'res', 'tipo': 'acu', 'k': 'acu:%s' % x.get('id'), 'g': int(x.get('lvl') or 0), 'ok': bool(x.get('win')), 'fim': bool(x.get('fim')),
+                 'sym': x.get('mk'), 'lado': 'ACU', 't': time.time()})
+    no_sinal._gd = no_res._gd = True
+    if not any(getattr(f, '_gd', False) for f in SA.OUVINTES):
+        SA.OUVINTES.append(no_sinal)
+    if not any(getattr(f, '_gd', False) for f in SA.OUVINTES_RES):
+        SA.OUVINTES_RES.append(no_res)
+    return True
 
 
 def contrato(fila, lado):
@@ -246,10 +302,16 @@ class Trabalhador(NP.Trabalhador):
         lim = 0.8 if str(job['sym']).startswith('1HZ') else 1.7
         if time.time() - job['t'] > lim:
             return self.perdeu_entrada(job, '%s perdida: o servidor atrasou (o tick já tinha passado)' % ('Entrada' if not job['g'] else 'G%d' % job['g']))
-        ct, bar = contrato(job['fila'], job['lado'])
-        par = {'contract_type': ct, 'amount': job['stake'], 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'duration': 1, 'duration_unit': 't'}
-        if bar is not None:
-            par['barrier'] = bar
+        if job['fila'] == 'acu':   # GUARDIAO-ACU-V1: Accumulator com take profit (vende sozinho no tick do alvo)
+            par = {'contract_type': 'ACCU', 'amount': job['stake'], 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'growth_rate': ACU_G}
+            tpv = math.floor(float(job['stake']) * PM_ACU * 100 + 1e-6) / 100.0
+            if tpv >= 0.01:
+                par['limit_order'] = {'take_profit': tpv}
+        else:
+            ct, bar = contrato(job['fila'], job['lado'])
+            par = {'contract_type': ct, 'amount': job['stake'], 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'duration': 1, 'duration_unit': 't'}
+            if bar is not None:
+                par['barrier'] = bar
         par[self.c.symkey] = job['sym']
         r = self.c.req({'buy': 1, 'price': job['stake'], 'parameters': par}, 6)
         msg = ((r.get('error') or {}).get('message') or '')
@@ -273,6 +335,8 @@ class Trabalhador(NP.Trabalhador):
             u = self.nv.cfg(self.conta)
             u['erros'] = 0
             try:
+                if job['fila'] == 'acu':
+                    raise ValueError('acu')   # GUARDIAO-ACU-V1: pagamento fixo pelo take profit
                 pm = float(b.get('payout')) / float(b.get('buy_price')) - 1
                 lo, hi = PM_LIM[job['fila']]
                 if lo < pm < hi:
@@ -324,7 +388,9 @@ class Trabalhador(NP.Trabalhador):
                 if p.get('cid'):
                     extrato(str(u.get('conta') or self.conta.split(':')[0]), u.get('tipo'), p, pl)
                 self.nv.diario(p.get('fila'), u.get('tipo') == 'real', pl)
-                if u.get('des'):
+                if p.get('fila') == 'acu':
+                    self.nv.acu_res(u, self.conta, p, pl)   # GUARDIAO-ACU-V1
+                elif u.get('des'):
                     self.nv.des_res(u, self.conta, p, pl)   # V2.3
                 D = float(u.get('degrau') or 0)
                 if D > 0 and math.floor(s['pico'] / D + 1e-9) > math.floor(p0 / D + 1e-9):
@@ -372,6 +438,15 @@ class NuvemGuardiao(object):
         return (ld == 'over') == ('OVER' in str(lado or ''))
 
     def res_dia(self, fila, d):   # V2: Par/Ímpar lê o dia da sala de sinais VIP (com cache)
+        if fila == 'acu':   # GUARDIAO-ACU-V1: ciclos da sala do Acumulador (mais novo primeiro)
+            c = getattr(self, '_acc', {}).get(d)
+            if c and time.time() - c[0] < 20:
+                return c[1]
+            r = ''.join('W' if x.get('win') else 'L' for x in (self.kv.jget('sala_acu:dia:' + d) or []) if x.get('fim'))
+            if not hasattr(self, '_acc'):
+                self._acc = {}
+            self._acc[d] = (time.time(), r)
+            return r
         if fila != 'pi':
             return NP.Nuvem.res_dia(self, fila, d)
         c = getattr(self, '_pic', {}).get(d)
@@ -452,6 +527,8 @@ class NuvemGuardiao(object):
 
     def stake(self, u, fila, perda, alvo):
         base = float(u.get('base') or 0.35)
+        if fila == 'acu':
+            base = max(1.0, base)   # GUARDIAO-ACU-V1: a Deriv pede no minimo $1 no Accumulator
         if perda <= 0 and alvo <= 0:
             return r2(base)
         pm = float((u.get('pm') or {}).get(fila) or PM0[fila])
@@ -486,6 +563,10 @@ class NuvemGuardiao(object):
         self.dia_ok(u)
         perda = r2(float(cc.get('perda') or 0))
         Pn = max(1, int(u.get('P') or 1))
+        if not assumido and cc.get('fila') == 'acu' and u.get('acuP') != 'div':   # GUARDIAO-ACU-V1
+            assumido = '❌ Ciclo perdido no Acumulador (−$%.2f) · perda assumida, sem recuperar (igual a sala) · volta à entrada normal' % perda
+        elif not assumido and cc.get('fila') == 'acu':
+            Pn = max(1, Pn)
         if assumido:
             u['div'], u['parc'], u['parcTot'] = 0.0, 0, 0
             txt = assumido
@@ -579,6 +660,20 @@ class NuvemGuardiao(object):
             return
         cc = u.get('ciclo') or {}
         s = u.setdefault('sessao', {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'sinais': 0, 'pico': 0.0, 'maxst': 0.0})
+        if fila == 'acu':   # GUARDIAO-ACU-V1
+            if ev['ev'] == 'res':   # o ciclo do robo segue o proprio contrato; o resultado da sala so conta para sombra / LOSS da sala
+                self.sombra(u, conta, ev)
+                if float(u.get('div') or 0) > 0 and ev.get('fim') and not ev['ok']:
+                    u['vl'] = int(u.get('vl') or 0) + 1
+                self.salva(conta, u)
+                return
+            if cc.get('aberto') and cc.get('fila') == 'acu':
+                if cc.get('espera_g') is None or u.get('abertos'):
+                    return
+                cc['k'] = ev['k']   # o gale do robo vai neste sinal da sala (de qualquer nivel)
+                ev = dict(ev, g=int(cc['espera_g']))
+            elif int(ev['g']) != 0 or float(u.get('div') or 0) > 0:
+                return   # so comeca ciclo no sinal de entrada da sala e nunca usa o acumulador para recuperar divida
         if ev['ev'] == 'res':
             if not (cc.get('aberto') and cc.get('k') == ev['k']):
                 if not self.lado_ok(u, fila, ev.get('lado')):
@@ -620,7 +715,7 @@ class NuvemGuardiao(object):
         tt = teto(u)
         if g == 0:
             if cc.get('aberto'):
-                if time.time() - float(cc.get('t') or 0) > 90 and not u.get('abertos'):   # sinal anterior sem resposta: libera
+                if time.time() - float(cc.get('t') or 0) > (300 if cc.get('fila') == 'acu' else 90) and not u.get('abertos'):   # sinal anterior sem resposta: libera (GUARDIAO-ACU-V1: 300 s no acumulador)
                     self.op_log(conta, {'t': int(time.time()), 'aviso': '⚠ O sinal anterior ficou sem resposta da Deriv: liberado para seguir este sinal.'})
                     self.fecha_sem_compra(u, conta, cc)
                     cc = {}
@@ -671,6 +766,8 @@ class NuvemGuardiao(object):
                 u['base'] = max(0.35, math.floor(banca(u) * float(u['base_pct']) + 1e-6) / 100.0)
             alvo = r2(div / max(1, int(u.get('parc') or 1))) if div > 0 else 0.0
             st = self.stake(u, fila, 0, alvo)
+            if fila == 'acu' and tt > 0 and st > tt + 1e-9:
+                return   # GUARDIAO-ACU-V1: a entrada do acumulador ($1) passa do teto: so pula a sala
             if alvo > 0 and tt > 0 and st > tt + 1e-9:
                 self.op_log(conta, {'t': int(time.time()), 'aviso': '🛡 Teto de %s: a parcela pediria %s · a dívida de $%.2f fica assumida e o robô volta à entrada inicial.' % (f2(tt).replace('+', ''), f2(st).replace('+', ''), div)})
                 u['div'], u['parc'], u['parcTot'], alvo = 0.0, 0, 0, 0.0
@@ -688,9 +785,11 @@ class NuvemGuardiao(object):
                 s['sinais'] = int(s.get('sinais') or 0) + 1
             Gu = int(u.get('G') or 0) if (alvo <= 0 or int(u.get('Gr', -1)) < 0) else int(u['Gr'])   # V2: gales na recuperação
             gmax = min(Gu, GTOP.get(fila, 3), int(ev.get('gmax') if ev.get('gmax') is not None else 3))
+            if fila == 'acu':
+                gmax = min(int(u.get('Ga') if u.get('Ga') is not None else 1), 3)   # GUARDIAO-ACU-V1: gales proprios no acumulador
             cc = {'k': ev['k'], 'fila': fila, 'g': 0, 'perda': 0.0, 'alvo': alvo, 'gmax': gmax, 'tag': tag}
         else:
-            if u.get('des'):   # V2.3: desencontrado faz os próprios gales
+            if u.get('des') and fila != 'acu':   # V2.3: desencontrado faz os próprios gales
                 return
             if cc.get('k') != ev['k'] or not cc.get('aberto') or cc.get('g') != g - 1:
                 return
@@ -733,10 +832,58 @@ class NuvemGuardiao(object):
         s['maxst'] = max(float(s.get('maxst') or 0), st)
         self.salva(conta, u)
         job = {'fila': fila, 'k': ev['k'], 'g': g, 'sym': ev['sym'], 'lado': ev['lado'], 'stake': st, 'tag': tag, 't': ev.get('t') or time.time()}
-        if u.get('des'):   # V2.3: um tick depois do sinal (1 s nos mercados 1s, 2 s nos outros)
+        if u.get('des') and fila != 'acu':   # V2.3: um tick depois do sinal (1 s nos mercados 1s, 2 s nos outros)
             job['t'] = float(job['t']) + (1.0 if str(ev['sym']).startswith('1HZ') else 2.0)
             job['adiar'] = True
         self.trabalhador(conta).q.put(job)
+
+    def acu_res(self, u, conta, p, pl):
+        """GUARDIAO-ACU-V1: resultado do proprio contrato no acumulador. WIN fecha o ciclo; LOSS espera o proximo sinal da sala para o gale"""
+        cc = u.get('ciclo') or {}
+        if not (cc.get('aberto') and cc.get('fila') == 'acu' and cc.get('k') == p.get('k') and int(cc.get('g') or 0) == int(p.get('g') or 0)):
+            return
+        if pl > 0:
+            return self.ganhou(u, conta, cc)
+        g = int(cc.get('g') or 0)
+        if u.get('travaOn'):
+            u['ciclo'] = {}
+            u['pararCiclo'] = '🔒 TRAVA DE LUCRO: perdeu o %s no Acumulador depois de passar de %d%% da meta · parou sem fazer os gales e segurou o lucro' % ('SG' if not g else 'G%d' % g, int(u.get('trava') or 0))
+            return
+        cc['perda'] = r2(float(cc.get('perda') or 0) + float(p.get('stake') or cc.get('ult') or 0))
+        if g + 1 > int(cc.get('gmax') or 0):
+            return self.perdeu(u, conta, cc)
+        cc['espera_g'], cc['t'] = g + 1, time.time()
+        u['ciclo'] = cc
+        self.avisa(u, conta, cc.get('k'), {'t': int(time.time()), 'aviso': '🔋 Acumulador: o G%d vai no próximo sinal da sala' % (g + 1)})
+
+    def acu_laco(self):
+        """GUARDIAO-ACU-V1: le os sinais do Acumulador (vem do servidor principal pela fila do Redis), so no processo da sala"""
+        import json as _json
+        quer, tq = False, 0
+        while True:
+            try:
+                if self.sala.pid != os.getpid() and PI.get('pid') != os.getpid():
+                    time.sleep(5)
+                    continue
+                if time.time() - tq > 10:
+                    tq = time.time()
+                    quer = any(self.ligado(c) and 'acu' in (self.cfg(c).get('motores') or []) for c in self.lista())
+                r = self.kv._r
+                if not quer or r is None:
+                    time.sleep(3)
+                    continue
+                x = r.blpop(ACU_EV, timeout=2)
+                if not x:
+                    continue
+                ev = _json.loads(x[1])
+                atraso = time.time() - float(ev.get('t') or 0)
+                if ev.get('ev') == 'entra' and atraso > 2.0:
+                    log('acu: sinal chegou atrasado %.1fs (ignorado)' % atraso)
+                    continue
+                self.evento(ev)
+            except Exception as e:
+                log('acu laco', e)
+                time.sleep(2)
 
     def des_res(self, u, conta, p, pl):
         """V2.3 desencontrado: resultado do próprio contrato -> ganha, faz o próximo gale no tick seguinte ou fecha o ciclo"""
@@ -802,6 +949,11 @@ def register_nuvem_guardiao(app, sala):
     except Exception as e:
         log('ponte Par/Ímpar', e)
     threading.Thread(target=nv.vigia, daemon=True).start()
+    try:
+        if liga_acumulador(nv):   # GUARDIAO-ACU-V1
+            threading.Thread(target=nv.acu_laco, daemon=True).start()
+    except Exception as e:
+        log('ponte Acumulador', e)
     cache, sald, cids, slc = {}, {}, {}, {}
 
     def dono(d):
@@ -868,6 +1020,21 @@ def register_nuvem_guardiao(app, sala):
         out = {}
         esp = int((u or {}).get('espera') or 0)
         for fl in FILAS:
+            if fl == 'acu':   # GUARDIAO-ACU-V1
+                try:
+                    a = nv.kv.jget('sala_acu:agora') or {}
+                    lig = acu_ligada(nv.kv)
+                    x = {'ligada': lig, 'fase': ('pausa' if a.get('pausada') else ('entrada' if a.get('fase') == 'entrada' else 'busca')) if lig else 'desligada',
+                         'sym': a.get('mk'), 'lado': 'ACU', 'dig': 0, 'confirma': 0, 'gmax': 3, 'paga': PM_ACU, 'lvl': a.get('lvl')}
+                    if esp > 0:
+                        c = slc.get(fl)
+                        if not c or time.time() - c[0] > 15:
+                            c = slc[fl] = (time.time(), nv.seq_loss(fl))
+                        x['seq_loss'] = c[1]
+                    out[fl] = x
+                except Exception as e:
+                    out[fl] = {'ligada': False, 'fase': 'erro', 'erro': str(e)[:60]}
+                continue
             if fl == 'pi':
                 try:
                     lv = nv.kv.jget('sala_dig:live') or {}
@@ -937,7 +1104,7 @@ def register_nuvem_guardiao(app, sala):
         mot = [f for f in FILAS if f in (cf.get('motores') or [])]
         if not mot:
             return jsonify({'ok': False, 'erro': 'marque pelo menos uma sala no rodízio'}), 400
-        vivas = [f for f in mot if (pi_ligada(nv.kv) if f == 'pi' else sala.ligada(f))]
+        vivas = [f for f in mot if (pi_ligada(nv.kv) if f == 'pi' else acu_ligada(nv.kv) if f == 'acu' else sala.ligada(f))]
         if not vivas:
             return jsonify({'ok': False, 'erro': 'as salas marcadas estão desligadas agora'}), 400
         u = nv.cfg(conta)
@@ -973,6 +1140,8 @@ def register_nuvem_guardiao(app, sala):
         _dp = int(num(cf.get('dgp'), 0, 0, 100))
         u['dgp'] = _dp if _dp in (30, 50, 70, 80, 90) else 0   # GUARDIAO-DEGRAU-PCT-V1: guarda % do pico
         u['dgm'] = 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0   # so confere antes do ultimo gale
+        u['Ga'] = int(num(cf.get('Ga'), 1, 0, 3))   # GUARDIAO-ACU-V1: gales no acumulador
+        u['acuP'] = 'div' if cf.get('acuP') == 'div' else 'assume'
         if d.get('forca'):
             u['cicd'] = 0
         u['base_pct'] = num(cf.get('Pp'), 0, 0, 20) if cf.get('Em') == 'pct' else 0
@@ -1005,6 +1174,9 @@ def register_nuvem_guardiao(app, sala):
             partes.append('antes de recuperar: ' + ' e '.join(([('pula %d sinal(is)' % u['pulo'])] if u['pulo'] else []) + ([('espera %d LOSS da sala' % u['recL'])] if u['recL'] else [])))
         if u['Gr'] >= 0 and u['Gr'] != G:
             partes.append(('recuperação até G%d' % u['Gr']) if u['Gr'] else 'recuperação sem gale')
+        if 'acu' in mot:   # GUARDIAO-ACU-V1
+            partes.append('Acumulador: entrada $%.2f, %s, ciclo perdido %s' % (max(1.0, u['base']), ('até G%d' % u['Ga']) if u['Ga'] else 'sem gale',
+                          'vira dívida paga nas salas de dígitos' if u['acuP'] == 'div' else 'fica assumido'))
         if ag:
             partes.append('agenda ' + ' e '.join('%s–%s' % (hm(i), hm(f)) for i, f in ag))
         nv.op_log(conta, {'t': int(time.time()), 'aviso': ' · '.join(partes)})
