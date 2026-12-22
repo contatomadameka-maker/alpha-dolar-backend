@@ -13,18 +13,19 @@ Rota: GET /api/admin/sala-mercados/status?dias=N (X-Admin-Token)
 import os, json, time, math, threading, uuid
 from datetime import datetime, timezone, timedelta
 
-VERSAO = 'SALA-MERCADOS-V2'
+VERSAO = 'SALA-MERCADOS-V3'   # V3: Horario fixo desligado, Ouro em multiplicador, 3 variacoes de RSI, leitura estatistica (sorte x diferenca real), placar antigo guardado (v=2)
 P = 'sala_mk:'
 BRT = timezone(timedelta(hours=-3))
 WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
                        'wss://api.derivws.com/trading/v1/options/ws/public',
                        'wss://ws.derivws.com/websockets/v3?app_id=1089'] if u]
 MERC = {
-    'frxXAUUSD': {'nome': 'Ouro', 'tipo': 'rf', 'exp': 15},
+    'frxXAUUSD': {'nome': 'Ouro', 'tipo': 'mult', 'tp': 0.002, 'max_min': 120},   # V3: era Rise/Fall de 15 min (pagava ~73%)
     'cryBTCUSD': {'nome': 'Bitcoin', 'tipo': 'mult', 'tp': 0.004, 'max_min': 120},
     'cryETHUSD': {'nome': 'Ethereum', 'tipo': 'mult', 'tp': 0.006, 'max_min': 120},
 }
-ESTR = {'tend': 'Tendência', 'romp': 'Rompimento', 'rev': 'Reversão (RSI)', 'hora': 'Horário fixo'}
+ESTR = {'tend': 'Tendência', 'romp': 'Rompimento', 'rev': 'RSI 25/75', 'rev30': 'RSI 30/70', 'rev20': 'RSI 20/80', 'revt': 'RSI 30/70 a favor da tendência'}   # V3
+ESTR_V2 = {'tend': 'Tendência', 'romp': 'Rompimento', 'rev': 'Reversão (RSI)', 'hora': 'Horário fixo'}   # placar antigo (até 22/12)
 ESPERA = 30 * 60          # no máximo 1 sinal a cada 30 min por estratégia e mercado
 CUSTO_R = 0.05            # comissão estimada do multiplicador, em R
 PM_PADRAO = 0.80
@@ -155,15 +156,22 @@ def decide(est, c5, agora_min):
         if cl[-1] < ll:
             return 'down'
         return None
-    if est == 'rev':
+    if est in ('rev', 'rev30', 'rev20', 'revt'):   # V3: variações do RSI
+        lo, hi = {'rev': (25, 75), 'rev30': (30, 70), 'rev20': (20, 80), 'revt': (30, 70)}[est]
         r = rsi(cl[-60:])
         if r is None:
             return None
-        if r < 25:
-            return 'up'
-        if r > 75:
-            return 'down'
-        return None
+        d = 'up' if r < lo else 'down' if r > hi else None
+        if d and est == 'revt':   # só a favor da tendência: média de 100 velas de 5 min subindo (compra) ou caindo (venda)
+            if len(cl) < 110:
+                return None
+            e = ema(cl, 100)
+            if e[-1] is None or e[-6] is None:
+                return None
+            sob = e[-1] > e[-6]
+            if (d == 'up') != sob:
+                return None
+        return d
     if est == 'hora':
         if agora_min % 30 != 0:
             return None
@@ -214,7 +222,7 @@ def _pede(ws, o, rid):
     return {'error': {'message': 'sem resposta'}}
 
 
-def velas(ws, s, n=300):
+def velas(ws, s, n=900):   # V3: 900 velas de 1 min (180 de 5 min) para a média de 100
     for i, und in enumerate((False, True)):
         o = {'ticks_history': s, 'end': 'latest', 'count': n, 'style': 'candles', 'granularity': 60}
         if und:
@@ -311,7 +319,7 @@ class Motor(object):
                     k = P + 'ult:%s:%s' % (s, est)
                     if mn * 60 - int(self.kv.get(k) or 0) < ESPERA or any(y['s'] == s and y['e'] == est for y in ab):
                         continue
-                    sig = {'id': uuid.uuid4().hex[:10], 's': s, 'e': est, 'd': d, 't': mn * 60, 'p': c1[-1][4]}
+                    sig = {'id': uuid.uuid4().hex[:10], 's': s, 'e': est, 'd': d, 't': mn * 60, 'p': c1[-1][4], 'v': 3}
                     if M['tipo'] == 'rf':
                         pm, estim = pagamento(ws, s, M['exp'])
                         sig.update(fim=mn * 60 + M['exp'] * 60, pm=pm, pm_est=estim)
@@ -327,9 +335,8 @@ class Motor(object):
             raise
 
     def resolve(self, x, c1):
-        M = MERC[x['s']]
         up = x['d'] == 'up'
-        if M['tipo'] == 'rf':
+        if x.get('pm') is not None:   # V3: o tipo vem do próprio sinal (sinais antigos do Ouro eram Rise/Fall)
             v = [c for c in c1 if c[0] == x['fim'] - 60]
             if not v:
                 if c1[-1][0] + 60 > x['fim'] + 1800:   # 30 min depois e a vela não veio: cancela
@@ -384,6 +391,11 @@ def resumo(L):
             pm = sum(b['pm']) / len(b['pm']) if b['pm'] else None
             b['pm'] = round(pm, 3) if pm else None
             b['empate'] = round(100.0 / (1 + pm), 1) if pm else round(100.0 * (1 + CUSTO_R) / 2, 1)
+            be, n = b['empate'] / 100.0, b['n']   # V3: leitura estatística
+            z = (b['w'] / float(n) - be) / math.sqrt(be * (1 - be) / n) if n else 0
+            b['z'] = round(z, 2)
+            b['sig'] = 'cedo' if n < 30 else 'acima' if z >= 2 else 'abaixo' if z <= -2 else 'sorte'
+            b['sigt'] = {'cedo': 'cedo (menos de 30)', 'acima': 'acima de verdade', 'abaixo': 'abaixo de verdade', 'sorte': 'ainda pode ser sorte'}[b['sig']]
     return out
 
 
@@ -411,10 +423,13 @@ def register_sala_mercados(app):
         hoje = datetime.now(BRT)
         for i in range(dias):
             L += mt.kv.jget(P + 'dia:' + (hoje - timedelta(days=i)).strftime('%Y-%m-%d'), []) or []
+        ver = 2 if str(request.args.get('v') or '') == '2' else 3   # V3: placar novo (v3) ou o antigo (até 22/12)
+        L = [x for x in L if (x.get('v') == 3) == (ver == 3)]
+        ES = ESTR if ver == 3 else ESTR_V2
         hb = mt.kv.get(P + 'hb')
         return jsonify({'ok': True, 'versao': VERSAO, 'dias': dias, 'motor': bool(hb) and time.time() - float(hb) < 300,
                         'erro': EST['erro'], 'mercados': {k: dict(v, nome=MERC[k]['nome']) for k, v in EST['mercados'].items()},
-                        'nomes': {k: v['nome'] for k, v in MERC.items()}, 'estrategias': ESTR,
+                        'nomes': {k: v['nome'] for k, v in MERC.items()}, 'estrategias': ES, 'ver': ver,
                         'cfg': {k: {kk: vv for kk, vv in v.items() if kk != 'nome'} for k, v in MERC.items()}, 'custo_r': CUSTO_R,
                         'resumo': resumo(L), 'abertos': mt.kv.jget(P + 'abertos', []) or [], 'ultimos': L[:60]})
 
