@@ -271,7 +271,8 @@ class Sala(object):
             self.pos_conta(cont)
         if not cont:
             self.esc, self.pq = None, {'t': time.time(), 'motivo': motivo, 'rows': [], 'mks': 0, 'zmin': SPQ.ZMIN}
-            self.pausa = 'Juntando o histórico dos mercados para a pesquisa longa…'
+            mx_ = max([len(self.px[m]) for m in MKS] or [0])
+            self.pausa = 'Juntando o histórico dos mercados para a pesquisa longa… (maior: %d de 4.000 ticks)' % mx_   # SALA-PESQUISA-FIX2
             self.esc_t = time.time() - PAUSA_REVE + 30   # tenta de novo em 30 s
             return
         rows, b = SPQ.avalia(cont, self.pm_opt, getattr(self, 'bloq', {}), NMIN_L)
@@ -408,6 +409,7 @@ class Sala(object):
             out['px'] = [round(x, 5) for x in self.px[e['mk']][-40:]]
         out['pausa'] = getattr(self, 'pausa', '') or ''   # SALA-PESQUISA-V1
         out['pq'] = getattr(self, 'pq', None)
+        out['pq_diag'] = {'px': {m: len(self.px[m]) for m in MKS}, 'erro': EST.get('hist_erro') or {}, 'ws': EST.get('ws'), 'lider': EST.get('lider'), 'cai': EST.get('erro', '')}   # SALA-PESQUISA-FIX2
         self.kv.jset(P + 'agora', out, ex=30)
 
     # ---------- conexão ----------
@@ -467,6 +469,58 @@ class Sala(object):
                 self.tick_bruto(m, subs)
         return None
 
+    def carrega_hist(self, ws, subs, key):   # SALA-PESQUISA-FIX2: histórico em páginas, renovando a liderança e guardando o erro da Deriv
+        EST['hist_erro'] = {}
+        for mk in MKS:
+            if len(self.px[mk]) >= LONGO // 2:
+                continue
+            H, fim_, cnt, t0, err, modo = [], 'latest', 5000, time.time(), '', 0
+            while len(H) < LONGO and time.time() - t0 < 120:
+                if not self.kv.lider(P + 'lider', self.eu, 30):
+                    return
+                pr, tm = [], []
+                for k in (key[0], None):
+                    o = {'ticks_history': mk, 'end': fim_, 'count': cnt, 'style': 'ticks'}
+                    if modo and fim_ != 'latest':
+                        o['start'] = int(fim_) - cnt * 3
+                    if k:
+                        o[k] = mk
+                    m = self.pede(ws, o, subs, 15)
+                    if m is None:
+                        err = 'sem resposta'
+                        continue
+                    if m.get('error'):
+                        err = str((m.get('error') or {}).get('code', '')) + ' ' + str((m.get('error') or {}).get('message', ''))[:90]
+                        continue
+                    hh = m.get('history') or {}
+                    pr, tm = hh.get('prices') or [], hh.get('times') or []
+                    if pr:
+                        break
+                if not pr:
+                    if cnt > 1000:
+                        cnt = 1000
+                        continue
+                    if not modo and fim_ != 'latest':
+                        modo = 1
+                        continue
+                    break
+                H = [float(x) for x in pr] + H
+                if not tm or len(pr) < 50:
+                    break
+                cnt = min(cnt, len(pr))
+                novo = int(tm[0]) - 1
+                if fim_ != 'latest' and novo >= int(fim_):
+                    break
+                fim_ = novo
+                time.sleep(0.25)
+            if H:
+                self.px[mk] = H[-LONGO:]
+            EST.setdefault('hist', {})[mk] = len(self.px[mk])
+            if len(H) < 4000:
+                EST['hist_erro'][mk] = (err or 'só %d ticks' % len(H))[:120]
+            log('historico', mk, len(H), err)
+            time.sleep(0.25)
+
     def roda(self):   # V1.2: assina um mercado de cada vez, esperando a resposta (igual à Sala do Acumulador), e guarda o erro da Deriv
         import websocket
         ws, ult = None, None
@@ -513,32 +567,7 @@ class Sala(object):
                     break
                 EST['subs'][mk] = res
                 time.sleep(0.25)
-            for mk in MKS:   # SALA-PESQUISA-V1: até 20.000 ticks de histórico por mercado (4 páginas de 5.000), para a pesquisa longa
-                if len(self.px[mk]) >= LONGO // 2:
-                    continue
-                H, fim_ = [], 'latest'
-                for pg in range(LONGO // 5000):
-                    pr = []
-                    for k in (key[0], None):
-                        o = {'ticks_history': mk, 'end': fim_, 'count': 5000, 'style': 'ticks'}
-                        if k:
-                            o[k] = mk
-                        m = self.pede(ws, o, subs, 12)
-                        hh = (m or {}).get('history') or {}
-                        pr, tm = hh.get('prices') or [], hh.get('times') or []
-                        if pr:
-                            break
-                    if not pr:
-                        break
-                    H = [float(x) for x in pr] + H
-                    if not tm or len(pr) < 4000:
-                        break
-                    fim_ = int(tm[0]) - 1
-                    time.sleep(0.25)
-                if H:
-                    self.px[mk] = H[-LONGO:]
-                    EST.setdefault('hist', {})[mk] = len(self.px[mk])
-                time.sleep(0.25)
+            self.carrega_hist(ws, subs, key)   # SALA-PESQUISA-FIX2
             log('assinaturas', EST['subs'])
             ws.settimeout(5)
             ult_lid, ult_pm = time.time(), 0
