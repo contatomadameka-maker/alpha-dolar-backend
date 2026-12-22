@@ -14,8 +14,15 @@ Rotas: GET /api/sala-touch/agora · /api/sala-touch/placar?dias=N · /api/sala-t
 """
 import os, json, time, threading, uuid, math
 from datetime import datetime, timezone, timedelta
+try:
+    import sala_pesquisa as SPQ   # SALA-PESQUISA-V1
+except Exception:   # pragma: no cover
+    from backend import sala_pesquisa as SPQ   # noqa
+LONGO = int(os.environ.get('SALA_PQ_TICKS', '20000'))
+PAUSA_REVE = 300
+NMIN_L = 800
 
-VERSAO = 'SALA-TOUCH-V1'
+VERSAO = 'SALA-TOUCH-V1-PQ'   # SALA-PESQUISA-V1: pesquisa longa (20.000 ticks, 4 pedaços), pagamento conferido, reprovação ao vivo, placar com ciclos
 P = 'sala_touch:'
 BRT = timezone(timedelta(hours=-3))
 NOMES = {'1HZ10V': 'Volatility 10 (1s)', '1HZ25V': 'Volatility 25 (1s)', '1HZ50V': 'Volatility 50 (1s)', '1HZ75V': 'Volatility 75 (1s)',
@@ -228,39 +235,118 @@ class Sala(object):
             EST['pm_fonte'] = 'deriv'
 
     # ---------- escolha ----------
+
+    # ---------- SALA-PESQUISA-V1: pesquisa longa, pagamento conferido, reprovação ao vivo ----------
+    def vivo_conta(self, s, win):
+        e = self.esc
+        if not e or s.get('lvl') or s.get('mk') != e['mk'] or self.op_de(s) != e['opt']:
+            return
+        v = self.vivo = getattr(self, 'vivo', None) or [0, 0]
+        v[0] += 1
+        v[1] += 1 if win else 0
+        if self.lvl == 0 and v[0] >= 40 and v[1] * 100.0 / v[0] < e['pre'] - 5:
+            self.bloq = getattr(self, 'bloq', {})
+            self.bloq[(e['mk'], e['opt'])] = time.time() + 86400
+            log('reprovou ao vivo', e['mk'], e['opt'], v)
+            self.esc, self.esc_t = None, time.time()
+            self.pausa = 'A opção %s em %s reprovou ao vivo (%d de %d, precisa %.1f%%): fora por 24 h · refazendo a pesquisa' % (self.op_txt(e['opt']), NOMES.get(e['mk'], e['mk']), v[1], v[0], e['pre'])
+            self.escolhe('reprovou ao vivo')
+
+    def pag_ok(self, e):
+        pm = self.pm_opt(e['opt'])
+        if SPQ.pag_ok(e['ac'], pm):
+            return True
+        log('pagamento caiu', e['mk'], e['opt'], pm)
+        self.esc, self.esc_t = None, time.time()
+        self.pausa = 'O pagamento de %s caiu para +%d%%: não compensa mais o acerto medido (%.1f%%). Sala em pausa até a próxima pesquisa.' % (self.op_txt(e['opt']), round(pm * 100), e['ac'])
+        return False
+
     def escolhe(self, motivo):
-        rk, tot = [], {}
+        self.esc_t = time.time()
+        cont, mks_ok = {}, 0
         for mk in MKS:
-            px = self.px[mk][-JAN:]
-            if len(px) < 300:
+            px = self.px[mk][-LONGO:]
+            if len(px) < 4000:
                 continue
-            for tp, ld, k in OPC_SINAL:
-                r = simula(px, tp, ld, k, 1.0)
-                t = tot.setdefault(chave(tp, ld, k), [0, 0])
-                t[0] += r['n']
-                t[1] += r['w']
-                rk.append((mk, tp, ld, k, r))
+            mks_ok += 1
+            for opt in self.opcoes():
+                cont[(mk, opt)] = self.conta_segs(px, opt)
+        if hasattr(self, 'pos_conta'):
+            self.pos_conta(cont)
+        if not cont:
+            self.esc, self.pq = None, {'t': time.time(), 'motivo': motivo, 'rows': [], 'mks': 0, 'zmin': SPQ.ZMIN}
+            self.pausa = 'Juntando o histórico dos mercados para a pesquisa longa…'
+            self.esc_t = time.time() - PAUSA_REVE + 30   # tenta de novo em 30 s
+            return
+        rows, b = SPQ.avalia(cont, self.pm_opt, getattr(self, 'bloq', {}), NMIN_L)
+        for r in rows:
+            r['nome'] = NOMES.get(r['mk'], r['mk'])
+            r['op'] = self.op_txt(r['opt'])
+        self.pq = {'t': time.time(), 'motivo': motivo, 'mks': mks_ok, 'ticks': min(len(self.px[m]) for m in MKS) if MKS else 0, 'zmin': SPQ.ZMIN,
+                   'testadas': len(rows), 'passaram': sum(1 for r in rows if r['passa']), 'rows': rows[:12]}
+        self.rank = self.rank_de(rows[:8])
+        if not b:
+            if self.esc:
+                log('pesquisa: nenhuma opção passou', motivo)
+            self.esc = None
+            self.pausa = 'Nenhuma das %d opções passou na pesquisa longa (acima do empate nos 4 pedaços e z ≥ %.1f). Sala em pausa: refaz a pesquisa a cada 5 min.' % (len(rows), SPQ.ZMIN)
+            return
+        novo = self.esc_de(b, motivo)
+        if not self.esc or (self.esc['mk'], self.esc['opt']) != (novo['mk'], novo['opt']):
+            log('pesquisa escolheu', motivo, novo['mk'], novo['opt'], novo['ac'], '% precisa', novo['pre'], 'z', b['z'])
+            self.vivo = [0, 0]
+            self.quer_cota = True
+        self.esc, self.pausa = novo, ''
+
+    def opcoes(self):
+        return list(OPC_SINAL)
+
+    def conta_segs(self, px, opt):
+        tp, ld, k = opt
+        n = len(px)
+        C = [0.0] * n
+        for j in range(1, n):
+            C[j] = C[j - 1] + abs(px[j] - px[j - 1])
+        sq = math.sqrt(N)
+        segs = [[0, 0] for _ in range(SPQ.NSEG)]
+        i = 100
+        while i + N < n:
+            a = max(1, i - 99)
+            D = k * (C[i] - C[a - 1]) / max(1, i + 1 - a) * sq
+            if D > 0:
+                sg = min(SPQ.NSEG - 1, i * SPQ.NSEG // n)
+                segs[sg][0] += 1
+                if ganha(tp, ld, px[i], D, px[i + 1:i + 1 + N]):
+                    segs[sg][1] += 1
+            i += N + 1
+        return segs
+
+    def pos_conta(self, cont):
+        tot = {}
+        for (mk, opt), segs in cont.items():
+            t = tot.setdefault(chave(*opt), [0, 0])
+            t[0] += sum(s[0] for s in segs)
+            t[1] += sum(s[1] for s in segs)
         for c, (n, w) in tot.items():
             if n:
                 self.pest[c] = w * 1.0 / n
-        out = []
-        for mk, tp, ld, k, r in rk:
-            pm = self.pmv(tp, ld, k)
-            if r['n'] >= NMIN:
-                R = r['w'] * pm - r['l']
-                out.append({'mk': mk, 'tp': tp, 'ld': ld, 'k': k, 'n': r['n'], 'w': r['w'], 'ac': r['ac'], 'pre': round(100.0 / (1 + pm), 1), 'R': round(R, 2), 's': R / r['n']})
-        out.sort(key=lambda x: -x['s'])
-        self.esc_t = time.time()
-        if not out:
-            log('escolha: poucos ticks ainda')
-            return
-        self.rank = [{q: x[q] for q in ('mk', 'tp', 'ld', 'k', 'n', 'w', 'ac', 'pre', 'R')} for x in out[:8]]
-        b = out[0]
-        novo = {'mk': b['mk'], 'nome': NOMES.get(b['mk'], b['mk']), 'tp': b['tp'], 'ld': b['ld'], 'k': b['k'], 'op': nome_op(b['tp'], b['ld'], b['k']), 'pm': round(self.pmv(b['tp'], b['ld'], b['k']), 4),
-                'ac': b['ac'], 'pre': b['pre'], 'n': b['n'], 'R': b['R'], 'motivo': motivo, 'quando': time.time()}
-        if not self.esc or (self.esc['mk'], self.esc['tp'], self.esc['ld'], self.esc['k']) != (novo['mk'], novo['tp'], novo['ld'], novo['k']):
-            log('escolha', motivo, novo['mk'], novo['op'], novo['ac'], '% precisa', novo['pre'])
-        self.esc = novo
+
+    def pm_opt(self, opt):
+        return self.pmv(*opt)
+
+    def op_txt(self, opt):
+        return nome_op(*opt)
+
+    def op_de(self, s):
+        return (s.get('tp'), s.get('ld'), s.get('k'))
+
+    def rank_de(self, rows):
+        return [{'mk': r['mk'], 'tp': r['opt'][0], 'ld': r['opt'][1], 'k': r['opt'][2], 'n': r['n'], 'w': r['w'], 'ac': round(r['ac'], 1), 'pre': round(r['pre'], 1), 'R': r['R'], 'z': r['z'], 'passa': r['passa']} for r in rows]
+
+    def esc_de(self, b, motivo):
+        tp, ld, k = b['opt']
+        return {'mk': b['mk'], 'nome': NOMES.get(b['mk'], b['mk']), 'tp': tp, 'ld': ld, 'k': k, 'op': nome_op(tp, ld, k), 'opt': (tp, ld, k), 'pm': round(self.pm_opt(b['opt']), 4),
+                'ac': round(b['ac'], 1), 'pre': round(b['pre'], 1), 'n': b['n'], 'R': b['R'], 'z': b['z'], 'motivo': motivo, 'quando': time.time()}
 
     # ---------- ticks ----------
     def on_tick(self, mk, q, ep):
@@ -268,8 +354,8 @@ class Sala(object):
         if L is None:
             return
         L.append(q)
-        if len(L) > 1500:
-            del L[:300]
+        if len(L) > LONGO + 500:   # SALA-PESQUISA-V1: guarda até 20.000 ticks
+            del L[:500]
         EST['ticks'] += 1
         EST['ult_tick'] = ep
         try:
@@ -288,10 +374,10 @@ class Sala(object):
                 self.publica()
             return
         agora = time.time()
-        if not self.sinal and self.lvl == 0 and (not self.esc or agora - self.esc_t > REVE):
+        if not self.sinal and self.lvl == 0 and ((not self.esc and agora - self.esc_t > PAUSA_REVE) or (self.esc and agora - self.esc_t > REVE)):   # SALA-PESQUISA-V1: em pausa, refaz a pesquisa a cada 5 min
             self.escolhe('a cada %d min' % (REVE // 60) if self.esc else 'início')
         e = self.esc
-        if not self.sinal and e and mk == e['mk'] and agora >= self.prox and len(L) > 110:
+        if not self.sinal and e and mk == e['mk'] and agora >= self.prox and len(L) > 110 and (self.lvl > 0 or self.pag_ok(e)):   # SALA-PESQUISA-V1
             D = dist(L, len(L) - 1, e['k'])
             pm = self.pmv(e['tp'], e['ld'], e['k'])
             self.sinal = {'id': uuid.uuid4().hex[:10], 't': agora, 'ep': ep, 'mk': e['mk'], 'nome': e['nome'], 'tp': e['tp'], 'ld': e['ld'], 'k': e['k'], 'op': e['op'], 'pm': round(pm, 4),
@@ -323,7 +409,8 @@ class Sala(object):
         L = self.kv.jget(k, []) or []
         L.insert(0, res)
         self.kv.jset(k, L[:4000], ex=86400 * 45)
-        if perdeu:
+        self.vivo_conta(s, win)   # SALA-PESQUISA-V1
+        if perdeu and self.esc:
             self.escolhe('depois do ciclo perdido')
         self.publica()
 
@@ -341,6 +428,8 @@ class Sala(object):
                'reve_em': (self.esc_t + REVE) if self.esc_t else None}
         if e and self.px.get(e['mk']):
             out['px'] = [round(x, 5) for x in self.px[e['mk']][-40:]]
+        out['pausa'] = getattr(self, 'pausa', '') or ''   # SALA-PESQUISA-V1
+        out['pq'] = getattr(self, 'pq', None)
         self.kv.jset(P + 'agora', out, ex=30)
 
     # ---------- laboratório ----------
@@ -499,18 +588,31 @@ class Sala(object):
                     break
                 EST['subs'][mk] = res
                 time.sleep(0.25)
-            for mk in MKS:
-                if len(self.px[mk]) >= JAN:
+            for mk in MKS:   # SALA-PESQUISA-V1: até 20.000 ticks de histórico por mercado (4 páginas de 5.000), para a pesquisa longa
+                if len(self.px[mk]) >= LONGO // 2:
                     continue
-                for k in (key[0], None):
-                    o = {'ticks_history': mk, 'end': 'latest', 'count': JAN, 'style': 'ticks'}
-                    if k:
-                        o[k] = mk
-                    m = self.pede(ws, o, subs, 10)
-                    pr = ((m or {}).get('history') or {}).get('prices') or []
-                    if pr:
-                        self.px[mk] = [float(x) for x in pr] + self.px[mk]
+                H, fim_ = [], 'latest'
+                for pg in range(LONGO // 5000):
+                    pr = []
+                    for k in (key[0], None):
+                        o = {'ticks_history': mk, 'end': fim_, 'count': 5000, 'style': 'ticks'}
+                        if k:
+                            o[k] = mk
+                        m = self.pede(ws, o, subs, 12)
+                        hh = (m or {}).get('history') or {}
+                        pr, tm = hh.get('prices') or [], hh.get('times') or []
+                        if pr:
+                            break
+                    if not pr:
                         break
+                    H = [float(x) for x in pr] + H
+                    if not tm or len(pr) < 4000:
+                        break
+                    fim_ = int(tm[0]) - 1
+                    time.sleep(0.25)
+                if H:
+                    self.px[mk] = H[-LONGO:]
+                    EST.setdefault('hist', {})[mk] = len(self.px[mk])
                 time.sleep(0.25)
             log('assinaturas', EST['subs'])
             ws.settimeout(5)
@@ -521,7 +623,8 @@ class Sala(object):
                     if not self.kv.lider(P + 'lider', self.eu, 20):
                         return
                     ult_lid = agora
-                if agora - ult_pm > 600 and not self.sinal:
+                if (agora - ult_pm > 600 or getattr(self, 'quer_cota', False)) and not self.sinal:   # SALA-PESQUISA-V1: cota logo depois de trocar de opção
+                    self.quer_cota = False
                     ult_pm = agora
                     self.cota(ws, subs, key[0])
                 try:
@@ -565,7 +668,7 @@ def placar(L):
     nc, wc = len(cic), sum(cw)
     return {'n': n, 'w': w, 'l': n - w, 'acerto': round(w * 100.0 / n, 1) if n else None, 'R': round(sum(c['r'] for c in cic), 3),
             'ciclos': nc, 'cw': cw, 'cl': nc - wc, 'acerto_ciclo': round(wc * 100.0 / nc, 1) if nc else None,
-            'sem_gale': {'n': len(sg), 'w': sum(1 for x in sg if x.get('win')), 'R': sem}}
+            'sem_gale': {'n': len(sg), 'w': sum(1 for x in sg if x.get('win')), 'R': sem}, 'rec': SPQ.com_ciclos(L, GMAX)}   # SALA-PESQUISA-V1: com ciclos de recuperação simulados
 
 
 def register_sala_touch(app):
