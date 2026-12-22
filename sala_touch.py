@@ -388,6 +388,9 @@ class Sala(object):
             self.n_pub += 1
             if self.n_pub % 2 == 0:
                 self.publica()
+        elif not e and time.time() - getattr(self, '_pub_t', 0) > 2:   # SALA-PESQUISA-FIX1: em pausa a sala continua publicando (antes ficava "fora do ar")
+            self._pub_t = time.time()
+            self.publica()
 
     def fecha(self, win):
         s = self.sinal
