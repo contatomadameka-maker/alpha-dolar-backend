@@ -14,13 +14,17 @@ Rotas: POST /api/nuvem-ipro/ligar|desligar|estado|limpar {token, conta[, cfg]} �
 import os, json, time, math, uuid, threading, atexit, hashlib
 from collections import deque
 from datetime import timedelta, timezone
+try:
+    import estrategias_dig as ES   # ESTRATEGIAS-DIG-V1
+except Exception:   # pragma: no cover
+    from backend import estrategias_dig as ES   # noqa
 
 try:
     from nuvem_digitos import KV, Conexao, contas_do_token, log as _log
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-IPRO-V1'
+VERSAO = 'NUVEM-IPRO-V1.1'   # V1.1 ESTRATEGIAS-DIG-V1: minhas estratégias + catalogador
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Volatility 10', 'R_25': 'Volatility 25', 'R_50': 'Volatility 50', 'R_75': 'Volatility 75', 'R_100': 'Volatility 100',
         '1HZ10V': 'Volatility 10 (1s)', '1HZ25V': 'Volatility 25 (1s)', '1HZ50V': 'Volatility 50 (1s)', '1HZ75V': 'Volatility 75 (1s)', '1HZ100V': 'Volatility 100 (1s)'}
@@ -30,7 +34,7 @@ WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
 P = 'nuvem_ipro:'
 K_LISTA, K_LIDER, K_MOTOR = P + 'lista', P + 'lider', P + 'motor'
 BRT = timezone(timedelta(hours=-3))
-MAXH = 1200
+MAXH = 6000
 DG = {s: deque(maxlen=MAXH) for s in MERC}
 EP = {s: deque(maxlen=MAXH) for s in MERC}
 PIP = {s: None for s in MERC}
@@ -280,7 +284,7 @@ class NuvemIPro(object):
         import websocket
         idx = 0
         while not EST['pausa']:
-            if not self.lista():
+            if not self.lista() and time.time() - float(EST.get('quer') or 0) > 900:   # ESTRATEGIAS-DIG-V1: o catalogador também liga o leitor
                 time.sleep(5)
                 continue
             url = WS_URLS[idx % len(WS_URLS)]
@@ -293,7 +297,7 @@ class NuvemIPro(object):
                     ws.send(json.dumps({'ticks': s, 'subscribe': 1, 'req_id': i + 1}))
                 for i, s in enumerate(MERC):
                     mapa[100 + i] = s
-                    ws.send(json.dumps({'ticks_history': s, 'end': 'latest', 'count': 1000, 'style': 'ticks', 'req_id': 100 + i}))
+                    ws.send(json.dumps({'ticks_history': s, 'end': 'latest', 'count': 5000, 'style': 'ticks', 'req_id': 100 + i}))
                 ws.settimeout(10)
                 EST['ws'], sem, ult_ping = '', time.time(), time.time()
                 while not EST['pausa']:
@@ -489,15 +493,27 @@ class NuvemIPro(object):
             return self.espera_fase(u)
         if a < float(T.get('esperaAte') or 0) or a < float(sess.get('cdAte') or 0):
             return self.fase(u, '⏳ Esperando', 'espera depois do resultado (%d s)' % int(max(float(T.get('esperaAte') or 0), float(sess.get('cdAte') or 0)) - a + 1))
-        r = analisa(u['modo'], u['ct'], D)
-        u['nota'] = {'score': r['score'], 'ct': r['ct'], 'desc': r['desc']}
-        if not r['entrar']:
-            return self.fase(u, '🧠 Analisando', 'nota %d%% · %s · %s (entra com %d%%)' % (r['score'], NCT.get(r['ct'], r['ct']), r['desc'], LIM_AUTO if u['modo'] == 'auto' else LIM_FIXO))
-        ct, bar = r['ct'], r['barrier']
-        if ct == 'DIGITOVER':
-            bar = 4
-        elif ct == 'DIGITUNDER':
-            bar = 5
+        g, porque = None, ''
+        if (u.get('fonte') or 'ia') != 'ia' and u.get('ests'):   # ESTRATEGIAS-DIG-V1: as suas estratégias
+            with LK:
+                DL = list(DG[s])[-1500:]
+            g, porque = ES.dispara(u['ests'], DL, s, int(u.get('qt') or 0))
+        if g:
+            ce = ES.ent(g['ent'])
+            r = {'score': 0, 'entrar': True, 'ct': ce[0], 'barrier': ce[1], 'desc': 'estratégia', 'est': g['nome']}
+            ct, bar = ce[0], ce[1]
+        elif (u.get('fonte') or 'ia') == 'est':
+            return self.fase(u, '🎯 Esperando o gatilho', porque or 'esperando o gatilho das suas estratégias')
+        else:
+            r = analisa(u['modo'], u['ct'], D)
+            u['nota'] = {'score': r['score'], 'ct': r['ct'], 'desc': r['desc']}
+            if not r['entrar']:
+                return self.fase(u, '🧠 Analisando', 'nota %d%% · %s · %s (entra com %d%%)' % (r['score'], NCT.get(r['ct'], r['ct']), r['desc'], LIM_AUTO if u['modo'] == 'auto' else LIM_FIXO))
+            ct, bar = r['ct'], r['barrier']
+            if ct == 'DIGITOVER':
+                bar = 4
+            elif ct == 'DIGITUNDER':
+                bar = 5
         n = int(u.get('conf') or 0)   # confirmar antes de entrar: N dígitos seguidos do outro lado, só depois do último resultado
         L = contrario(ct) if n else None
         if L:
@@ -593,7 +609,7 @@ class NuvemIPro(object):
             u['vc'] = 0   # atingiu as virtuais: entrou de verdade e zera para a próxima
         nm = NCT.get(ct, ct) if ct not in ('DIGITMATCH', 'DIGITDIFF') else '%s %d' % (NCT[ct], int(bar))
         u['ab'] = {'cid': b.get('contract_id'), 'st': float(b.get('buy_price') or st), 'mk': s, 'ct': ct, 'bar': bar, 'nm': nm, 't': time.time(), 'step': int(sess.get('step') or 0), 'nota': r['score']}
-        self.op_log(conta, {'t': int(time.time()), 'aviso': '📤 Entrada: %s · %s · $%.2f · nota %d%%%s' % (nm, NOME.get(s, s), u['ab']['st'], r['score'], (' · recuperação %d' % u['ab']['step']) if float(sess.get('perdaAcum') or 0) > 0 else '')})
+        self.op_log(conta, {'t': int(time.time()), 'aviso': '📤 Entrada: %s · %s · $%.2f · %s%s' % (nm, NOME.get(s, s), u['ab']['st'], ('estratégia "%s"' % r['est']) if r.get('est') else 'nota %d%%' % r['score'], (' · recuperação %d' % u['ab']['step']) if float(sess.get('perdaAcum') or 0) > 0 else '')})
         self.fase(u, 'Em operação', '%s · %s · $%.2f' % (NOME.get(s, s), nm, u['ab']['st']))
         return True
 
@@ -805,6 +821,11 @@ def register_nuvem_ipro(app):
              'T': {'armada': False, 'piso': 0.0, 'mx': 0.0, 'w': 0, 'l': 0, 'ls': 0, 'pausaAte': 0, 'esperaAte': 0},
              'erros': 0, 'fase': 'ligando', 'fase2': '', 'saldo': float(info['saldo']) if info.get('saldo') is not None else None, 'tipo_fim': ''}
         u['saldo_ini'] = u['saldo']
+        u['fonte'] = ch(cf.get('fonte'), ('ia', 'est', 'duas'), 'ia')   # ESTRATEGIAS-DIG-V1
+        u['ests'] = [e for e in ES.le(cf.get('ests')) if e['on'] and ES.ent(e['ent'])[0] in ('DIGITEVEN', 'DIGITODD', 'DIGITOVER', 'DIGITUNDER')] if u['fonte'] != 'ia' else []
+        u['qt'] = int(ch(int(num(cf.get('qt'), 0, 0, 80)), (0, 55, 60, 65), 0))
+        if u['fonte'] != 'ia' and not u['ests']:
+            return jsonify({'ok': False, 'erro': 'ligue pelo menos uma estratégia em "Minhas estratégias" (ou escolha a fonte Nota da IA)'}), 400
         nv.salva(conta, u)
         nv.kv.set(P + 'tlig:' + conta, str(u['t_lig']), ex=86400 * 30)
         nv.kv.set(P + 'pmot:' + conta, '', ex=60)
@@ -825,6 +846,8 @@ def register_nuvem_ipro(app):
             ex.append('entrada %s%% da banca' % ('%g' % u['pct']))
         if u['D'] > 0:
             ex.append('🪜 degrau $%.2f' % u['D'])
+        if u['ests']:
+            ex.append('🎯 %s: %s' % ('só as suas estratégias' if u['fonte'] == 'est' else 'estratégias + nota', ' | '.join(e['nome'] for e in u['ests'])[:200]) + (' · quente %d%%' % u['qt'] if u['qt'] else ''))
         nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 ALPHA IA PRO LIGADO NA NUVEM · conta %s · %s · %s · %s · entrada $%.2f · gale ×%g · alvo $%.2f · stop $%.2f%s' % (
             info['tipo'].upper(), NOME[u['mk']], 'AUTO (melhor dos 6, nota ≥ %d)' % LIM_AUTO if u['modo'] == 'auto' else '%s (nota ≥ %d)' % (NCT[u['ct']], LIM_FIXO),
             {'baixo_risco': 'Baixo risco', 'preciso': 'Preciso', 'balanceado': 'Balanceado', 'veloz': 'Veloz'}[u['modoNeg']] if u['modo'] != 'auto' else 'espera pela nota',
@@ -857,6 +880,28 @@ def register_nuvem_ipro(app):
             return jsonify({'ok': False, 'erro': err}), 403
         nv.kv.jset(P + 'ops:' + str(d['conta']), [], ex=86400 * 30)
         return jsonify({'ok': True})
+
+    @app.route('/api/nuvem-ipro/catalogo', methods=['POST'])   # ESTRATEGIAS-DIG-V1
+    def _nipro_catalogo():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        EST['quer'] = time.time()
+        nv.garante()
+        mk = d.get('mk') if d.get('mk') in MERC else 'R_100'
+        with LK:
+            D = list(DG[mk])
+        if len(D) < 300:
+            return jsonify({'ok': True, 'lendo': True, 'ticks': len(D), 'mk': mk, 'ests': [], 'auto': None})
+        ee = ES.le(d.get('ests'))
+        out = []
+        for e in ee:
+            st = ES.stats(e, D)
+            st.update({'id': e['id'], 'nome': e['nome']})
+            out.append(st)
+        auto = ES.catalogo(D, ('pi', 'ab'), mk) if d.get('auto') else None
+        return jsonify({'ok': True, 'ticks': len(D), 'mk': mk, 'ests': out, 'auto': auto})
 
     @app.route('/api/nuvem-ipro/estado', methods=['POST'])
     def _nipro_estado():

@@ -12,13 +12,17 @@ Rotas: POST /api/nuvem-iav/ligar|desligar|estado|limpar {token, conta[, cfg]} ·
 import os, json, time, math, uuid, threading, atexit, hashlib
 from collections import deque
 from datetime import timedelta, timezone
+try:
+    import estrategias_dig as ES   # ESTRATEGIAS-DIG-V1
+except Exception:   # pragma: no cover
+    from backend import estrategias_dig as ES   # noqa
 
 try:
     from nuvem_digitos import KV, Conexao, contas_do_token, log as _log
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-IAV-V1'
+VERSAO = 'NUVEM-IAV-V1.1'   # V1.1 ESTRATEGIAS-DIG-V1: minhas estratégias + catalogador
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Volatility 10', 'R_25': 'Volatility 25', 'R_50': 'Volatility 50', 'R_75': 'Volatility 75', 'R_100': 'Volatility 100',
         '1HZ10V': 'Volatility 10 (1s)', '1HZ25V': 'Volatility 25 (1s)', '1HZ50V': 'Volatility 50 (1s)', '1HZ75V': 'Volatility 75 (1s)', '1HZ100V': 'Volatility 100 (1s)'}
@@ -28,7 +32,7 @@ WS_URLS = [u for u in [os.environ.get('SALA_WS_URL', '').strip(),
 P = 'nuvem_iav:'
 K_LISTA, K_LIDER, K_MOTOR = P + 'lista', P + 'lider', P + 'motor'
 BRT = timezone(timedelta(hours=-3))
-MAXH = 1200
+MAXH = 6000
 DG = {s: deque(maxlen=MAXH) for s in MERC}
 EP = {s: deque(maxlen=MAXH) for s in MERC}
 PIP = {s: None for s in MERC}
@@ -185,7 +189,7 @@ class NuvemIAv(object):
         import websocket
         idx = 0
         while not EST['pausa']:
-            if not self.lista():
+            if not self.lista() and time.time() - float(EST.get('quer') or 0) > 900:   # ESTRATEGIAS-DIG-V1: o catalogador também liga o leitor
                 time.sleep(5)
                 continue
             url = WS_URLS[idx % len(WS_URLS)]
@@ -198,7 +202,7 @@ class NuvemIAv(object):
                     ws.send(json.dumps({'ticks': s, 'subscribe': 1, 'req_id': i + 1}))
                 for i, s in enumerate(MERC):
                     mapa[100 + i] = s
-                    ws.send(json.dumps({'ticks_history': s, 'end': 'latest', 'count': 1000, 'style': 'ticks', 'req_id': 100 + i}))
+                    ws.send(json.dumps({'ticks_history': s, 'end': 'latest', 'count': 5000, 'style': 'ticks', 'req_id': 100 + i}))
                 ws.settimeout(10)
                 EST['ws'], sem, ult_ping = '', time.time(), time.time()
                 while not EST['pausa']:
@@ -389,24 +393,40 @@ class NuvemIAv(object):
         m = u.get('vmodo')
         return m == 'sempre' or (m == 'inicio' and int(s.get('reais') or 0) == 0) or (m == 'perda' and int(s.get('seq') or 0) > 0)
 
-    def conf_ok(self, u, E, D):   # ROBO-EXTRA: N resultados seguidos do outro lado (só ticks depois do último contrato)
+    def conf_ok(self, u, E, D, ct=None, bar=None):   # ROBO-EXTRA: N resultados seguidos do outro lado (só ticks depois do último contrato)
         n = int(u.get('conf') or 0)
-        ct = TIPO[u['ctp']][0]
+        if ct is None:
+            ct, bar = TIPO[u['ctp']][0], u['bar']
         if not n or ct not in ('DIGITEVEN', 'DIGITODD', 'DIGITOVER', 'DIGITUNDER'):
             return True, 0
         k = 0
         for e, d in zip(reversed(E), reversed(D)):
-            if e <= float(u['sess'].get('epRes') or 0) or ganha(ct, u['bar'], d):
+            if e <= float(u['sess'].get('epRes') or 0) or ganha(ct, bar, d):
                 break
             k += 1
         return k >= n, k
 
+    def g_tela(self, u):   # o contrato da tela (como sempre foi)
+        t = TIPO[u['ctp']]
+        bar = int(u['bar']) if t[1] else None
+        return {'ct': t[0], 'bar': bar, 'dur': int(u['dur']), 'nm': self.nome(u), 'key': '%s|%s|%s|%s' % (u['mk'], u['ctp'], u['bar'], u['dur']), 'r0': RATE0[u['ctp']], 'est': None}
+
+    def gatilho(self, u, Di):   # ESTRATEGIAS-DIG-V1: de onde vem a entrada (a tela, as suas estratégias ou as duas)
+        f = u.get('fonte') or 'tela'
+        if f != 'tela' and u.get('ests'):
+            e, inf = ES.dispara(u['ests'], Di, u['mk'], int(u.get('qt') or 0))
+            if e:
+                c = ES.ent(e['ent'])
+                return {'ct': c[0], 'bar': c[1], 'dur': 1, 'nm': c[2], 'key': '%s|%s|1' % (u['mk'], e['ent']), 'r0': {'DIGITEVEN': .95, 'DIGITODD': .95}.get(c[0], .9), 'est': e['nome']}, ''
+            if f == 'est':
+                return None, inf or 'esperando o gatilho das suas estratégias'
+        return self.g_tela(u), ''
+
     def passo(self, conta, c, u):
         s, sess, V = u['mk'], u['sess'], u['V']
-        ct, bar = TIPO[u['ctp']][0], (int(u['bar']) if TIPO[u['ctp']][1] else None)
         with LK:
-            D = list(DG[s])[-300:]
-            E = list(EP[s])[-300:]
+            D = list(DG[s])[-1500:]
+            E = list(EP[s])[-1500:]
         if not E:
             return self.fase(u, 'Conectando', 'juntando os dígitos do mercado')
         ult = float(sess.get('ultEp') or 0)
@@ -418,8 +438,9 @@ class NuvemIAv(object):
             if V.get('ab'):   # entrada virtual aberta: conta o tick
                 V['ab']['falta'] = int(V['ab']['falta']) - 1
                 if V['ab']['falta'] <= 0:
+                    gv = V['ab'].get('g') or self.g_tela(u)
                     V['ab'] = None
-                    if ganha(ct, bar, d):
+                    if ganha(gv['ct'], gv['bar'], d):
                         V['cnt'] = 0
                         self.op_log(conta, {'t': int(time.time()), 'aviso': '👻 virtual ✅ dígito %d · contador zerado' % d, 'virt': 1})
                     else:
@@ -431,27 +452,32 @@ class NuvemIAv(object):
             if not self.regras_ok(u, Di):
                 mud = self.fase(u, 'Esperando a frequência', 'as regras de dígitos ainda não bateram') or mud
                 continue
+            g, porque = self.gatilho(u, Di)
+            if not g:
+                mud = self.fase(u, '🎯 Esperando o gatilho', porque) or mud
+                continue
             if self.tt(u):
                 if V.get('pronto'):
-                    ok, k = self.conf_ok(u, Ei, Di)
+                    ok, k = self.conf_ok(u, Ei, Di, g['ct'], g['bar'])
                     if not ok:
                         mud = self.fase(u, '🔎 Confirmando', 'esperando %d do outro lado (%d/%d)' % (int(u['conf']), k, int(u['conf']))) or mud
                         continue
                     V['pronto'], V['cnt'] = False, 0
-                    return self.compra(conta, c, u)
+                    return self.compra(conta, c, u, g)
                 if not V.get('ab'):
-                    V['ab'] = {'falta': int(u['dur'])}
-                    mud = self.fase(u, 'Simulando', 'perdas virtuais %d/%d · sem dinheiro' % (int(V.get('cnt') or 0), int(u['virt']))) or mud
+                    V['ab'] = {'falta': int(g['dur']), 'g': g}
+                    mud = self.fase(u, 'Simulando', 'perdas virtuais %d/%d · sem dinheiro%s' % (int(V.get('cnt') or 0), int(u['virt']), (' · estratégia "%s"' % g['est']) if g.get('est') else '')) or mud
                 continue
-            ok, k = self.conf_ok(u, Ei, Di)
+            ok, k = self.conf_ok(u, Ei, Di, g['ct'], g['bar'])
             if not ok:
                 mud = self.fase(u, '🔎 Confirmando', 'esperando %d do outro lado (%d/%d)' % (int(u['conf']), k, int(u['conf']))) or mud
                 continue
-            return self.compra(conta, c, u)
+            return self.compra(conta, c, u, g)
         return mud
 
-    def taxa(self, u):
-        return float((u.get('rate') or {}).get('%s|%s|%s|%s' % (u['mk'], u['ctp'], u['bar'], u['dur'])) or RATE0[u['ctp']])
+    def taxa(self, u, g=None):
+        g = g or self.g_tela(u)
+        return float((u.get('rate') or {}).get(g['key']) or g['r0'])
 
     def base(self, u):
         s = u['sess']
@@ -469,7 +495,7 @@ class NuvemIAv(object):
         s['bcache'] = x
         return x
 
-    def valor(self, u):   # W(seq, perdaSeq, ultStake) da página
+    def valor(self, u, g=None):   # W(seq, perdaSeq, ultStake) da página
         s = u['sess']
         seq, perda, ultS = int(s.get('seq') or 0), float(s.get('perdaSeq') or 0), float(s.get('ultStake') or 0)
         a = max(0.35, self.base(u))
@@ -477,16 +503,17 @@ class NuvemIAv(object):
             return r2(a)
         if u['ger'] == 'mult':
             return r2(max(0.35, ultS * float(u['mult'])))
-        o = self.taxa(u)
+        o = self.taxa(u, g)
         return r2(max(0.35, (perda + a * o) / o))
 
-    def compra(self, conta, c, u):
+    def compra(self, conta, c, u, g=None):
+        g = g or self.g_tela(u)
         s = u['sess']
         t = 0 if u['ger'] == 'fixa' else int(u['tent'])
         if int(s.get('seq') or 0) > t:
             self.op_log(conta, {'t': int(time.time()), 'aviso': '↩ Fim das %d tentativas: perda aceita, volta para a entrada inicial' % t})
             s['seq'], s['perdaSeq'], s['ultStake'], s['bcache'] = 0, 0.0, 0.0, None
-        e, pl, stop = self.valor(u), float(s['pl']), float(u['stop'])
+        e, pl, stop = self.valor(u, g), float(s['pl']), float(u['stop'])
         if stop > 0 and (float(s.get('perdaSeq') or 0) + e > stop + 1e-9 or -pl + e > stop + 1e-9):
             self.para(conta, u, '🛡 Proteção do limite: a próxima entrada (%s) faria a perda passar do seu limite de $%.2f, então o robô parou antes · resultado %s' % ('$%.2f' % e, stop, _f(pl)), 'stop')
             return True
@@ -497,10 +524,9 @@ class NuvemIAv(object):
         if u.get('saldo') is not None and e > float(u['saldo']) + 1e-9:
             self.para(conta, u, 'Saldo insuficiente: a próxima entrada ($%.2f) é maior que o saldo da conta' % e, 'stop')
             return True
-        ct, temb = TIPO[u['ctp']][0], TIPO[u['ctp']][1]
-        prm = {'contract_type': ct, 'amount': e, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'duration': int(u['dur']), 'duration_unit': 't'}
-        if temb:
-            prm['barrier'] = str(int(u['bar']))
+        prm = {'contract_type': g['ct'], 'amount': e, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'duration': int(g['dur']), 'duration_unit': 't'}
+        if g['bar'] is not None:
+            prm['barrier'] = str(int(g['bar']))
         prm[c.symkey] = u['mk']
         q = c.req({'buy': 1, 'price': e, 'parameters': prm}, 12)
         msg = ((q.get('error') or {}).get('message') or '')
@@ -521,12 +547,13 @@ class NuvemIAv(object):
         try:
             k = float(b.get('payout')) / float(b.get('buy_price')) - 1
             if k > 0:
-                u.setdefault('rate', {})['%s|%s|%s|%s' % (u['mk'], u['ctp'], u['bar'], u['dur'])] = k
+                u.setdefault('rate', {})[g['key']] = k
         except Exception:
             pass
         s['reais'] = int(s.get('reais') or 0) + 1
-        u['ab'] = {'cid': b.get('contract_id'), 'st': float(b.get('buy_price') or e), 'mk': u['mk'], 'nm': self.nome(u), 't': time.time(), 'seq': int(s.get('seq') or 0)}
-        self.op_log(conta, {'t': int(time.time()), 'aviso': '📤 %s · %s · $%.2f%s' % (self.nome(u), NOME.get(u['mk'], u['mk']), u['ab']['st'], (' · recuperação %d/%d' % (u['ab']['seq'], int(u['tent']))) if u['ab']['seq'] and u['ger'] != 'fixa' else '')})
+        u['ab'] = {'cid': b.get('contract_id'), 'st': float(b.get('buy_price') or e), 'mk': u['mk'], 'nm': g['nm'], 't': time.time(), 'seq': int(s.get('seq') or 0)}
+        self.op_log(conta, {'t': int(time.time()), 'aviso': '📤 %s · %s · $%.2f%s%s' % (g['nm'], NOME.get(u['mk'], u['mk']), u['ab']['st'], (' · recuperação %d/%d' % (u['ab']['seq'], int(u['tent']))) if u['ab']['seq'] and u['ger'] != 'fixa' else '',
+                                                                       (' · estratégia "%s"' % g['est']) if g.get('est') else '')})
         self.fase(u, 'Operação aberta', '#%s · $%.2f' % (b.get('contract_id'), u['ab']['st']))
         return True
 
@@ -715,8 +742,11 @@ def register_nuvem_iav(app):
              'pct': num(cf.get('pct'), 0, 0, 20), 'pmax': num(cf.get('pmax'), 0, 0, 100000), 'conf': int(num(cf.get('conf'), 0, 0, 10)), 'trava': int(ch(int(num(cf.get('trava'), 0, 0, 90)), (0, 30, 40, 50, 60), 0)),
              'deg': num(cf.get('deg'), 0, 0, 100000), 'rate': u0.get('rate') or {},
              'sess': {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0, 'seq': 0, 'perdaSeq': 0.0, 'ultStake': 0.0, 'reais': 0, 'epRes': int(time.time()), 'ultEp': 0},
-             'V': {'cnt': 0, 'pronto': False, 'ab': None}, 'T': {},
+             'V': {'cnt': 0, 'pronto': False, 'ab': None}, 'T': {}, 'fonte': ch(cf.get('fonte'), ('tela', 'est', 'duas'), 'tela'), 'qt': int(ch(int(num(cf.get('qt'), 0, 0, 80)), (0, 55, 60, 65), 0)),   # ESTRATEGIAS-DIG-V1
              'erros': 0, 'fase': 'ligando', 'fase2': '', 'saldo': float(info['saldo']) if info.get('saldo') is not None else None, 'tipo_fim': ''}
+        u['ests'] = [e for e in ES.le(cf.get('ests')) if e['on']] if u['fonte'] != 'tela' else []   # ESTRATEGIAS-DIG-V1
+        if u['fonte'] != 'tela' and not u['ests']:
+            return jsonify({'ok': False, 'erro': 'ligue pelo menos uma estratégia em "Minhas estratégias" (ou escolha a fonte Configuração da tela)'}), 400
         nv.salva(conta, u)
         nv.kv.set(P + 'tlig:' + conta, str(u['t_lig']), ex=86400 * 30)
         nv.kv.set(P + 'pmot:' + conta, '', ex=60)
@@ -739,6 +769,8 @@ def register_nuvem_iav(app):
             ex.append('trava de lucro %d%%' % u['trava'])
         if u['deg'] > 0:
             ex.append('🪜 degrau $%.2f' % u['deg'])
+        if u['ests']:
+            ex.append('🎯 %s: %s' % ('só as suas estratégias' if u['fonte'] == 'est' else 'estratégias + tela', ' | '.join(e['nome'] for e in u['ests'])[:200]) + (' · quente %d%%' % u['qt'] if u['qt'] else ''))
         nv.op_log(conta, {'t': int(time.time()), 'aviso': '🤖 ALPHA IA AVANÇADO LIGADO NA NUVEM · conta %s · %s · %s · %d tick(s) · entrada $%.2f · %s · meta $%.2f · limite $%.2f%s' % (
             info['tipo'].upper(), NOME[u['mk']], nv.nome(u), u['dur'], stake, {'fixa': 'entrada fixa', 'mult': 'gale ×%g · %d tentativas' % (u['mult'], u['tent']), 'smart': 'recuperação inteligente · %d tentativas' % u['tent']}[u['ger']],
             meta, stop, (' · ' + ' · '.join(ex)) if ex else '')})
@@ -770,6 +802,28 @@ def register_nuvem_iav(app):
             return jsonify({'ok': False, 'erro': err}), 403
         nv.kv.jset(P + 'ops:' + str(d['conta']), [], ex=86400 * 30)
         return jsonify({'ok': True})
+
+    @app.route('/api/nuvem-iav/catalogo', methods=['POST'])   # ESTRATEGIAS-DIG-V1
+    def _niav_catalogo():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        EST['quer'] = time.time()
+        nv.garante()
+        mk = d.get('mk') if d.get('mk') in MERC else 'R_100'
+        with LK:
+            D = list(DG[mk])
+        if len(D) < 300:
+            return jsonify({'ok': True, 'lendo': True, 'ticks': len(D), 'mk': mk, 'ests': [], 'auto': None})
+        ee = ES.le(d.get('ests'))
+        out = []
+        for e in ee:
+            st = ES.stats(e, D)
+            st.update({'id': e['id'], 'nome': e['nome']})
+            out.append(st)
+        auto = ES.catalogo(D, ('pi', 'ab'), mk) if d.get('auto') else None
+        return jsonify({'ok': True, 'ticks': len(D), 'mk': mk, 'ests': out, 'auto': auto})
 
     @app.route('/api/nuvem-iav/estado', methods=['POST'])
     def _niav_estado():
