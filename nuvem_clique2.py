@@ -23,7 +23,8 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-CLIQUE2-V1.12'  # V1.12: gatilho SEQUENCIA A/B (igual a Ponte: A = acima da barreira, B = abaixo) na estrategia do catalogador (CLIQUE2-SEQ-V1) · antes:
+VERSAO = 'NUVEM-CLIQUE2-V1.13'  # V1.13: inverter a estrategia do catalogador depois de perder o ciclo (Over 4 -> Under 5) (CLIQUE2-INV-V1)
+_V112 = 'NUVEM-CLIQUE2-V1.12'  # V1.12: gatilho SEQUENCIA A/B (igual a Ponte: A = acima da barreira, B = abaixo) na estrategia do catalogador (CLIQUE2-SEQ-V1) · antes:
 _V111 = 'NUVEM-CLIQUE2-V1.11'  # V1.11: gatilho A FAVOR (N ticks a favor seguidos) alem do contra (CLIQUE2-FAVOR-V1) · V1.10: a entrada VIRTUAL espera o mesmo gatilho (ticks contra) da real, igual à estratégia do catalogador · V1.9: ENTRAR APÓS O HIT (virtual com os gales, conta WIN ou LOSS seguidos, igual ao Double; terminou a entrada real, volta ao virtual) · V1.8: TICK A TICK — o resultado dos dígitos é lido no próprio tick (sem esperar a Deriv confirmar) e o gale entra sempre no tick seguinte; a Deriv confere o valor depois (NUVEM-CLIQUE2-TICK-V1) · V1.7: confere o resultado mais rapido e o gale entra no tick seguinte possivel (NUVEM-CLIQUE2-RAPIDO-V1) · V1.6: opera a estrategia escolhida no catalogador (ficha + mercado + gatilho) · NUVEM-CLIQUE2-FIXA-V1 · V1.5: destrava o ligar quando ficou uma entrada antiga sem resultado ·  # V1.4: zerar com gale em andamento fica pendente e zera no fim da recuperação ·  # V1.3: cada pessoa escolhe os tipos de ficha ·  # V1.2: fichas Sobe/Desce de 1 tick + famílias ligadas pelo admin ·  # V1.1: zerar a sessão ·
 MERC = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100', '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V']
 NOME = {'R_10': 'Vol 10', 'R_25': 'Vol 25', 'R_50': 'Vol 50', 'R_75': 'Vol 75', 'R_100': 'Vol 100', '1HZ10V': 'Vol 10 (1s)',
@@ -159,6 +160,20 @@ def analisa(fam=None):
         if len(out) >= 8:
             break
     return out
+
+
+def oposto(ct, bar):   # CLIQUE2-INV-V1: o lado contrario (Over X <-> Under X+1 · Par <-> Impar): os digitos que ganham viram os que perdem
+    if ct == 'DIGITOVER' and bar is not None and 0 <= int(bar) <= 8:
+        b = int(bar) + 1
+        return 'DIGITUNDER', b, 'UNDER %d' % b, b / 10.0
+    if ct == 'DIGITUNDER' and bar is not None and 1 <= int(bar) <= 9:
+        b = int(bar) - 1
+        return 'DIGITOVER', b, 'OVER %d' % b, (9 - b) / 10.0
+    if ct == 'DIGITEVEN':
+        return 'DIGITODD', None, 'ÍMPAR', .5
+    if ct == 'DIGITODD':
+        return 'DIGITEVEN', None, 'PAR', .5
+    return None
 
 
 def fixa_j(fx):   # NUVEM-CLIQUE2-FIXA-V1: a jogada fixa escolhida no catalogador
@@ -381,6 +396,24 @@ class NuvemClique2(object):
                 u['parado'], u['t_parou'], u['fase'] = pm, int(time.time()), 'parado'
             u['esp'] = None
             self.salva(conta, u)
+
+    def inverte(self, conta, u):   # CLIQUE2-INV-V1: perdeu o ciclo -> a proxima entrada vai no lado contrario
+        iv, fx = int(u.get('iv') or 0), u.get('fx')
+        if not iv or not fx or (iv == 1 and int(u.get('inv_n') or 0) >= 1):
+            return
+        o = oposto(fx.get('ct'), fx.get('bar'))
+        if not o:
+            return
+        de = fx['c']
+        fx['ct'], fx['bar'], fx['c'], fx['p'] = o
+        u['inv_n'] = int(u.get('inv_n') or 0) + 1
+        try:
+            u['ult'] = fixa_j(fx)
+        except Exception:
+            u['ult'] = None
+        if u.get('ult'):
+            u['alvo'] = {k: u['ult'][k] for k in ('mk', 'm', 'c', 'ct', 'bar', 'p', 'f')}
+        self.op_log(conta, {'t': int(time.time()), 'aviso': '🔄 Perdeu o ciclo: inverteu %s → %s · %s · %s' % (de, fx['c'], fx['m'], 'fica assim até desligar' if iv == 1 else 'alterna a cada ciclo perdido')})
 
     def gef(self, u):
         return 0 if u.get('gm') == 'off' else int(u.get('G') or 0)
@@ -713,6 +746,7 @@ class NuvemClique2(object):
             g['nivel'], g['novo'] = 0, True
             u['prox'] = time.time() + int(u.get('Cp') or 0)
             self.op_log(conta, {'t': int(time.time()), 'aviso': '🔁 Perdeu o ciclo %d (−$%.2f): CICLO %d/%d depois da pausa e do HIT · a recuperação continua' % (g['ciclo'] - 1, g['perda'], g['ciclo'], C)})
+            self.inverte(conta, u)   # CLIQUE2-INV-V1
             return 'ok'
         passo = g['passo']
         self.zera(u)
@@ -722,6 +756,7 @@ class NuvemClique2(object):
         if u.get('Cf') == 'parar':
             self.para(conta, u, '⛔ PERDEU TUDO: %d entrada(s) seguidas%s · sessão parada (%s)' % (passo, (' nos %d ciclos' % C) if C > 1 else '', f2(s['pl'])))
             return 'parou'
+        self.inverte(conta, u)   # CLIQUE2-INV-V1
         u['prox'], u['fase'] = time.time() + 1.5, 'LOSS · perdeu a sequência (%d entradas) · resetou' % passo
         return 'ok'
 
@@ -815,7 +850,7 @@ def register_nuvem_clique2(app):
              'pm': nv.cfg(conta).get('pm') or {}, 'sess': {'pl': 0.0, 'n': 0, 'w': 0, 'l': 0}, 'travaOn': False, 'D': num(cf.get('D'), 0, 0, 100000), 'dgp': int(num(cf.get('dgp'), 0, 0, 100)) if int(num(cf.get('dgp'), 0, 0, 100)) in (30, 50, 70, 80) else 0, 'dgm': 1 if str(cf.get('dgm')) in ('1', 'ultimo') else 0, 'prox': 0, 'erros': 0,
              'esp': None, 'an_t': 0, 'fase': 'ligando',
              'H': int(num(cf.get('H'), 0, 0, 10)), 'Hm': 'win' if cf.get('Hm') == 'win' else 'loss', 'Hw': 'mao' if cf.get('Hw') == 'mao' else 'gale',
-             'vh': None, 'vh_n': 0, 'vh_ok': False, 'vh_real': False, 'saldo': float(info['saldo']) if info.get('saldo') is not None else None}
+             'iv': int(num(cf.get('iv'), 0, 0, 2)), 'inv_n': 0, 'vh': None, 'vh_n': 0, 'vh_ok': False, 'vh_real': False, 'saldo': float(info['saldo']) if info.get('saldo') is not None else None}
         x = cf.get('fx')
         if isinstance(x, dict) and x.get('mk') in MERC and x.get('ct') in ('DIGITOVER', 'DIGITUNDER', 'DIGITEVEN', 'DIGITODD'):
             ct, bar = x['ct'], None
@@ -850,6 +885,10 @@ def register_nuvem_clique2(app):
             nv.op_log(conta, {'t': int(time.time()), 'aviso': '🎯 Estratégia do catalogador: %s · %s · %s' % (fx['c'], fx['m'], 'entra sempre' if not fx['k'] else 'depois de %d tick(s) %s seguidos' % (fx['k'], 'a favor' if fx.get('km') == 'favor' else 'contra'))})
         if (u.get('fx') or {}).get('seq'):   # CLIQUE2-SEQ-V1
             nv.op_log(conta, {'t': int(time.time()), 'aviso': '🔤 Gatilho: sequência %s (%s) · entra no tick seguinte quando os últimos dígitos formarem a sequência' % (' '.join(u['fx']['seq']), ('A = %d a 9 · B = 0 a %d' % (u['fx']['bar'] + 1, u['fx']['bar'])) if u['fx']['ct'] == 'DIGITOVER' else ('A = %d a 9 · B = 0 a %d' % (u['fx']['bar'], u['fx']['bar'] - 1)))})
+        if u.get('fx') and u.get('iv'):   # CLIQUE2-INV-V1
+            o_ = oposto(u['fx']['ct'], u['fx']['bar'])
+            if o_:
+                nv.op_log(conta, {'t': int(time.time()), 'aviso': '🔄 Inverter ligado: perdeu o ciclo (entrada + gales), a próxima vai em %s%s' % (o_[2], '' if u['iv'] == 1 else ' e depois volta, alternando')})
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-clique2/desligar', methods=['POST'])
