@@ -21,6 +21,7 @@ NOMES = {
     'nuvem_ponte': ('Alpha Ponte', '/bot-ponte.html'), 'nuvem_sentinelas': ('Alpha Sentinelas', '/bot-sentinelas.html'),
     'nuvem_espectro': ('Alpha Espectro', '/bot-espectro.html'),
     'nuvem_cacador': ('Alpha Caçador', '/bot-cacador.html'),   # OPERANDO-CACADOR-V1
+    'nuvem_iav': ('Alpha IA Avançado', '/bot-ia-avancado.html'),   # OPERANDO-IAV-V1
     'nuvem_ipro': ('Alpha IA Pro', '/bot-ia-pro.html'),   # OPERANDO-IPRO-V1
     'nuvem_sniper': ('Alpha Sniper', '/bot-sniper.html'),   # ADMIN-SNIPER-V1
     'nuvem_dgt': ('Alpha Dígitos', '/bot-digitos.html'),   # ADMIN-DGT-V1

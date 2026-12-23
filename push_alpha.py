@@ -43,6 +43,7 @@ ROBOS = [
     ('nuvem_prisma', 'NuvemPrisma', 'prisma', 'Alpha Prisma', '/bot-prisma.html'),   # PUSH-PRISMA-V1
     ('nuvem_global', 'NuvemGlobal', 'smc', 'Alpha Sinais SMC', '/sinais-smc.html'),   # PUSH-SMC-V1 (o gancho já é o da Linha Global; esta linha só põe o robô na lista do sininho)
     ('nuvem_cacador', 'NuvemCacador', 'cacador', 'Alpha Caçador', '/bot-cacador.html'),   # PUSH-CACADOR-V1
+    ('nuvem_iav', 'NuvemIAv', 'iav', 'Alpha IA Avançado', '/bot-ia-avancado.html'),   # PUSH-IAV-V1
     ('nuvem_ipro', 'NuvemIPro', 'ipro', 'Alpha IA Pro', '/bot-ia-pro.html'),   # PUSH-IPRO-V1
     ('nuvem_espectro', 'NuvemEspectro', 'espectro', 'Alpha Espectro', '/bot-espectro.html'),   # PUSH-ESPECTRO-V1
     ('nuvem_alphadegrau', 'NuvemAlphaDegrau', 'alphadegrau', 'Alpha Degrau', '/bot-degrau.html'),   # PUSH-ALPHADEGRAU-V1

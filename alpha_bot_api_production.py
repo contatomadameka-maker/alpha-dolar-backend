@@ -3915,7 +3915,7 @@ def admin_ao_vivo():
     try:   # AOVIVO-NUVEM2-V1: Alpha Double e Alpha Clique ligados na nuvem aparecem no "Ao vivo" mesmo esperando o sinal
         import redis as _redis3
         r3_ = _redis3.from_url(os.environ.get('REDIS_URL', ''), decode_responses=True, socket_timeout=3)
-        for _pfx, _nome in (('nuvem_dbl:', 'Alpha Double (nuvem)'), ('nuvem_clq:', 'Alpha Clique (nuvem)'), ('nuvem_pls:', 'Alpha Pulso (nuvem)'), ('nuvem_aut:', 'Alpha Automação (nuvem)'), ('nuvem_orb:', 'Alpha Órbita (nuvem)'), ('nuvem_cl2:', 'Alpha Clique 2.0 (nuvem)'), ('nuvem_vis:', 'Alpha Visão (nuvem)'), ('nuvem_ipro:', 'Alpha IA Pro (nuvem)'), ('nuvem_snp:', 'Alpha Sniper (nuvem)'), ('nuvem_cac:', 'Alpha Caçador (nuvem)'), ('nuvem_dgt:', 'Alpha Dígitos (nuvem)')):   # ADMIN-SNIPER-V1
+        for _pfx, _nome in (('nuvem_dbl:', 'Alpha Double (nuvem)'), ('nuvem_clq:', 'Alpha Clique (nuvem)'), ('nuvem_pls:', 'Alpha Pulso (nuvem)'), ('nuvem_aut:', 'Alpha Automação (nuvem)'), ('nuvem_orb:', 'Alpha Órbita (nuvem)'), ('nuvem_cl2:', 'Alpha Clique 2.0 (nuvem)'), ('nuvem_vis:', 'Alpha Visão (nuvem)'), ('nuvem_ipro:', 'Alpha IA Pro (nuvem)'), ('nuvem_iav:', 'Alpha IA Avançado (nuvem)'), ('nuvem_snp:', 'Alpha Sniper (nuvem)'), ('nuvem_cac:', 'Alpha Caçador (nuvem)'), ('nuvem_dgt:', 'Alpha Dígitos (nuvem)')):   # ADMIN-SNIPER-V1
             _nl3 = [c for c in (_j.loads(r3_.get(_pfx + 'lista') or '[]') or []) if r3_.get(_pfx + 'on:' + c) == '1']
             _nb3 = {}
             if _nl3:   # AOVIVO-NUVEM2-V2: nome do robô (bot) de cada conta, senão cai em "sem bot"
@@ -4484,6 +4484,13 @@ try:
     register_nuvem_ipro(app)
 except Exception as _e_nipro:
     print('[Nuvem IA Pro] nao registrou:', _e_nipro)
+
+# NUVEM-IAV-V1: Alpha IA Avançado na nuvem (o mesmo motor da página)
+try:
+    from nuvem_iav import register_nuvem_iav
+    register_nuvem_iav(app)
+except Exception as _e_niav:
+    print('[Nuvem IA Avancado] nao registrou:', _e_niav)
 
 # NUVEM-ALPHADEGRAU-V1: Alpha Degrau (robo na nuvem)
 try:
