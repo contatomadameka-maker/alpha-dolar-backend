@@ -4612,6 +4612,18 @@ try:
 except Exception as _e_nacu:
     print('[Nuvem Acu] nao registrou:', _e_nacu)
 
+# NUVEM-SALATP-V1: robos da Sala do Touch e da Sala do Pico na nuvem (no mesmo processo do motor das salas)
+try:
+    from nuvem_stouch import register_nuvem_stouch
+    register_nuvem_stouch(app)
+except Exception as _e_nstc:
+    print('[Nuvem Sala Touch] nao registrou:', _e_nstc)
+try:
+    from nuvem_spico import register_nuvem_spico
+    register_nuvem_spico(app)
+except Exception as _e_nspc:
+    print('[Nuvem Sala Pico] nao registrou:', _e_nspc)
+
 # SALA-ACU-TG-V1: Telegram da Sala do Acumulador (Alpha Colheita)
 try:
     from sala_acu_tg import register_sala_acu_tg
