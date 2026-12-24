@@ -27,6 +27,7 @@ CONTATO = os.environ.get('VAPID_SUB', 'mailto:suporte@alphadolar.online')
 # módulo, classe, id, nome, página
 ROBOS = [
     ('nuvem_acu', 'NuvemAcu', 'acu', 'Sala do Acumulador (robô)', '/sala-acumulador.html'),   # PUSH-ACU-V1
+    ('nuvem_turbo', 'NuvemTurbo', 'turbo', 'Alpha Turbo', '/bot-turbo.html'),   # PUSH-TURBO-V1
     ('nuvem_stouch', 'NuvemSTouch', 'stc', 'Sala do Touch (robô)', '/sala-touch.html'),   # PUSH-SALATP-V1
     ('nuvem_spico', 'NuvemSPico', 'spc', 'Sala do Pico (robô)', '/sala-pico.html'),
     ('nuvem_double', 'NuvemDouble', 'double', 'Alpha Double', '/bot-double.html'),

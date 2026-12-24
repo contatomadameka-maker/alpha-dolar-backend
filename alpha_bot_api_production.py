@@ -4612,6 +4612,13 @@ try:
 except Exception as _e_nacu:
     print('[Nuvem Acu] nao registrou:', _e_nacu)
 
+# NUVEM-TURBO-V1: Alpha Turbo (rodadas no Acumulador) na nuvem
+try:
+    from nuvem_turbo import register_nuvem_turbo
+    register_nuvem_turbo(app)
+except Exception as _e_ntur:
+    print('[Nuvem Turbo] nao registrou:', _e_ntur)
+
 # NUVEM-SALATP-V1: robos da Sala do Touch e da Sala do Pico na nuvem (no mesmo processo do motor das salas)
 try:
     from nuvem_stouch import register_nuvem_stouch

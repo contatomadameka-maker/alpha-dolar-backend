@@ -23,6 +23,7 @@ NOMES = {
     'nuvem_cacador': ('Alpha Caçador', '/bot-cacador.html'),   # OPERANDO-CACADOR-V1
     'nuvem_iav': ('Alpha IA Avançado', '/bot-ia-avancado.html'),   # OPERANDO-IAV-V1
     'nuvem_ipro': ('Alpha IA Pro', '/bot-ia-pro.html'),   # OPERANDO-IPRO-V1
+    'nuvem_turbo': ('Alpha Turbo', '/bot-turbo.html'),   # OPERANDO-TURBO-V1
     'nuvem_stouch': ('Sala do Touch', '/sala-touch.html'), 'nuvem_spico': ('Sala do Pico', '/sala-pico.html'),   # OPERANDO-SALATP-V1
     'nuvem_sniper': ('Alpha Sniper', '/bot-sniper.html'),   # ADMIN-SNIPER-V1
     'nuvem_dgt': ('Alpha Dígitos', '/bot-digitos.html'),   # ADMIN-DGT-V1

@@ -1,0 +1,522 @@
+# -*- coding: utf-8 -*-
+"""NUVEM-TURBO-V1 — Alpha Turbo na nuvem: rodadas no Acumulador (ACCU) da Deriv, com 1 a 3 entradas por rodada.
+
+Cada rodada: contagem → compra das entradas ligadas (ACCU, taxa 1–5% por tick) → cada entrada sai sozinha no seu
+multiplicador (take profit) ou na mão ("Sair agora" = venda do contrato) → a rodada acaba quando todas fecham
+(saíram ou o preço rompeu o corredor). Gale próprio por entrada (sem/×1,5/×2/×2,2, teto 20×), stop estrito (não abre
+rodada que passaria do stop), meta e degrau. Conta real exige plano nível 2.
+Rotas: POST /api/nuvem-turbo/ligar|desligar|estado|sair|zerar {token, conta[, cfg|i]} · GET /api/admin/nuvem-turbo
+Índices sintéticos são aleatórios: sair cedo ganha mais vezes e paga menos; nada aqui garante resultado.
+"""
+import os, json, time, math, uuid, threading, hashlib
+from datetime import datetime, timedelta, timezone
+
+try:
+    from nuvem_digitos import KV, Conexao, contas_do_token, log as _log
+except Exception:   # pragma: no cover
+    from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
+
+VERSAO = 'NUVEM-TURBO-V1'
+P = 'nuvem_turbo:'
+K_LISTA, K_LIDER = P + 'lista', P + 'lider'
+BRT = timezone(timedelta(hours=-3))
+MERC = ['1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V', 'R_10', 'R_25', 'R_50', 'R_75', 'R_100']
+NOME = {'R_10': 'Volatility 10', 'R_25': 'Volatility 25', 'R_50': 'Volatility 50', 'R_75': 'Volatility 75', 'R_100': 'Volatility 100',
+        '1HZ10V': 'Volatility 10 (1s)', '1HZ25V': 'Volatility 25 (1s)', '1HZ50V': 'Volatility 50 (1s)', '1HZ75V': 'Volatility 75 (1s)', '1HZ100V': 'Volatility 100 (1s)'}
+TAXAS = (0.01, 0.02, 0.03, 0.04, 0.05)
+GALES = (0, 1.5, 2, 2.2)
+NIVEL_PLANO = 2
+
+
+def log(*a):
+    _log('[Turbo]', *a)
+
+
+def r2(v):
+    return round(float(v) + 1e-9, 2)
+
+
+def f2(v):
+    v = float(v or 0)
+    return ('−' if v < 0 else '') + '$%.2f' % abs(v)
+
+
+def fs(v):
+    v = float(v or 0)
+    return ('+' if v >= 0 else '−') + '$%.2f' % abs(v)
+
+
+def fx(m):
+    return ('%.2f' % float(m)).replace('.', ',') + 'x'
+
+
+def _nivel_plano(tok):
+    try:
+        from nuvem_digitos import _nivel_plano as f
+    except Exception:
+        try:
+            from backend.nuvem_digitos import _nivel_plano as f   # noqa
+        except Exception:
+            return None
+    return f(tok)
+
+
+def _extrato(conta, tipo, cid, sym, stake, pl, tp):
+    try:
+        from nuvem_clique import _extrato as _ex
+    except Exception:
+        try:
+            from backend.nuvem_clique import _extrato as _ex   # noqa
+        except Exception:
+            return
+    try:
+        _ex(conta, tipo, cid, sym, stake, pl, 'alpha-turbo', 'Alpha Turbo', tp)
+    except Exception as e:
+        log('extrato', str(e)[:120])
+
+
+def sess_nova():
+    return {'pl': 0.0, 'rds': 0, 'n': 0, 'w': 0, 'l': 0, 'pico': 0.0, 'piso': None, 'ini': int(time.time())}
+
+
+class NuvemTurbo(object):
+    def __init__(self):
+        self.kv = KV()
+        self.eu = '%d-%s' % (os.getpid(), uuid.uuid4().hex[:6])
+        self.pid = None
+        self.lider = False
+        self.trab = {}
+        self.lock = threading.Lock()
+
+    def garante(self):
+        if self.pid == os.getpid():
+            return
+        with self.lock:
+            if self.pid == os.getpid():
+                return
+            self.pid = os.getpid()
+            self.eu = '%d-%s' % (os.getpid(), uuid.uuid4().hex[:6])
+            self.trab = {}
+            threading.Thread(target=self.vigia, daemon=True).start()
+
+    # ---------- armazenamento ----------
+    def cfg(self, conta):
+        return self.kv.jget(P + 'u:' + conta) or {}
+
+    def salva(self, conta, u):
+        self.kv.jset(P + 'u:' + conta, {k: v for k, v in u.items() if k != 'ligado'}, ex=86400 * 30)
+
+    def ligado(self, conta):
+        return self.kv.get(P + 'on:' + conta) == '1'
+
+    def liga(self, conta, on):
+        self.kv.set(P + 'on:' + conta, '1' if on else '0')
+
+    def lista(self):
+        return self.kv.jget(K_LISTA, []) or []
+
+    def op_log(self, conta, reg):   # o push_alpha embrulha este método
+        k = P + 'ops:' + conta
+        L = self.kv.jget(k, []) or []
+        L.insert(0, reg)
+        self.kv.jset(k, L[:200], ex=86400 * 30)
+
+    def para(self, conta, motivo):   # o push_alpha embrulha este método
+        self.liga(conta, False)
+        u = self.cfg(conta)
+        u['parado'], u['t_parou'], u['fase'] = motivo, int(time.time()), 'parado'
+        self.salva(conta, u)
+        self.op_log(conta, {'t': int(time.time()), 'aviso': motivo})
+        log('%s…%s parado: %s' % (conta[:3], conta[-3:], motivo))
+
+    def sou_lider(self):
+        v = self.kv.get(K_LIDER)
+        if v == self.eu:
+            self.kv.set(K_LIDER, self.eu, ex=20)
+            self.lider = True
+        elif v in (None, ''):
+            self.lider = self.kv.setnx(K_LIDER, self.eu, 20)
+        else:
+            self.lider = False
+        return self.lider
+
+    def vigia(self):
+        while self.pid == os.getpid():
+            try:
+                if self.sou_lider():
+                    for conta in self.lista():
+                        t = self.trab.get(conta)
+                        if (self.ligado(conta) or (self.cfg(conta).get('rod') or {}).get('aberta')) and (t is None or not t.is_alive()):
+                            t = threading.Thread(target=self.trabalha, args=(conta,), daemon=True)
+                            self.trab[conta] = t
+                            t.start()
+            except Exception as e:
+                log('vigia', e)
+            time.sleep(3)
+
+    def snap(self, conta, R):   # a rodada ao vivo (a página desenha a curva e o corredor com isto)
+        self.kv.jset(P + 'rod:' + conta, R, ex=600)
+
+    # ---------- o robô de cada conta ----------
+    def trabalha(self, conta):
+        c = None
+        while self.lider:
+            u = self.cfg(conta)
+            if not u:
+                return
+            if not self.ligado(conta) and not (u.get('rod') or {}).get('aberta'):
+                return
+            try:
+                if c is None or c.tok != u.get('tok'):
+                    c = Conexao(u.get('tok', ''), conta)
+                if (u.get('rod') or {}).get('aberta'):
+                    self.acompanha(conta, c)
+                    continue
+                if not self.ligado(conta):
+                    return
+                esp = float(u.get('esp') or 3)
+                prox = float(u.get('prox') or 0)
+                if time.time() < prox:
+                    self.snap(conta, {'fase': 'cont', 'falta': round(prox - time.time(), 1), 'rd': int((u.get('sess') or {}).get('rds') or 0) + 1})
+                    time.sleep(0.3)
+                    continue
+                self.abre(conta, c, u)
+                u = self.cfg(conta)
+                if not (u.get('rod') or {}).get('aberta'):
+                    u['prox'] = time.time() + max(esp, 3)
+                    self.salva(conta, u)
+            except PermissionError:
+                return self.para(conta, '⛔ SUA SESSÃO NA DERIV EXPIROU: abra o Alpha Turbo e ligue de novo')
+            except Exception as e:
+                log('trabalha', conta[-3:], e)
+                time.sleep(2)
+
+    def abre(self, conta, c, u):
+        ss = u.get('sess') or sess_nova()
+        ents = [e for e in (u.get('ents') or [])[:int(u.get('ne') or 2)]]
+        if not ents:
+            return self.para(conta, 'Nenhuma entrada ligada')
+        total = sum(float(e.get('cur') or e['st']) for e in ents)
+        pl = float(ss.get('pl') or 0)
+        if float(u['stop']) > 0 and max(0.0, -pl) + total > float(u['stop']) + 1e-9:
+            return self.para(conta, '⛔ STOP PROTEGIDO: a próxima rodada (%s) passaria do stop de %s. Sessão: %s' % (f2(total), f2(u['stop']), fs(pl)))
+        if ss.get('piso') is not None and pl - total < float(ss['piso']) - 1e-9:
+            return self.para(conta, '🎯 META (trava de degrau): a próxima rodada (%s) poderia levar a sessão abaixo do lucro guardado (%s). Sessão: %s' % (f2(total), f2(ss['piso']), fs(pl)))
+        rd = int(ss.get('rds') or 0) + 1
+        mk, g = u['mk'], float(u['g'])
+        R = {'fase': 'on', 'rd': rd, 'aberta': True, 't0': time.time(), 'mk': mk, 'g': g, 'mx': 1.0, 'curva': [1.0], 'ents': [], 'hb': None, 'lb': None, 'spot': None}
+        for i, e in enumerate(ents):
+            st = r2(max(1.0, float(e.get('cur') or e['st'])))
+            par = {'contract_type': 'ACCU', 'amount': st, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'growth_rate': g, 'underlying_symbol': mk}
+            if e.get('on', True):
+                tp = math.floor(st * (float(e['sx']) - 1) * 100 + 1e-6) / 100.0
+                if tp >= 0.01:
+                    par['limit_order'] = {'take_profit': tp}
+            r = c.req({'buy': 1, 'price': st, 'parameters': par}, 8)
+            if r.get('error') and 'underlying_symbol' in json.dumps(r['error']):
+                p2 = dict(par)
+                p2['symbol'] = p2.pop('underlying_symbol')
+                r = c.req({'buy': 1, 'price': st, 'parameters': p2}, 8)
+            if r.get('error'):
+                m = str(r['error'].get('message') or 'recusada')
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '⚠ A Deriv não aceitou a entrada %d (%s): %s' % (i + 1, f2(st), m[:140])})
+                if 'insufficient' in m.lower() or 'balance' in m.lower() or 'saldo' in m.lower():
+                    self.para(conta, '⛔ Saldo insuficiente para a rodada.')
+                    break
+                continue
+            b = r.get('buy') or {}
+            R['ents'].append({'i': i, 'cid': str(b.get('contract_id')), 'st': float(b.get('buy_price') or st), 'sx': float(e['sx']), 'auto': bool(e.get('on', True)), 'est': 'dentro', 'm': 1.0, 'pl': None})
+        if not R['ents']:
+            return
+        u = self.cfg(conta)
+        u['rod'] = R
+        u['fase'] = 'Rodada %d aberta' % rd
+        self.salva(conta, u)
+        self.snap(conta, R)
+        self.op_log(conta, {'t': int(time.time()), 'aviso': '⚡ Rodada %d · %s · turbo %d%% · %s' % (rd, NOME.get(mk, mk), round(g * 100), ' + '.join('%s→%s' % (f2(x['st']), fx(x['sx']) if x['auto'] else 'mão') for x in R['ents']))})
+
+    def acompanha(self, conta, c):
+        u = self.cfg(conta)
+        R = u.get('rod') or {}
+        abertos = [x for x in R.get('ents', []) if x['est'] == 'dentro']
+        if not abertos:
+            return self.fecha(conta, u, R)
+        pedidos = self.kv.jget(P + 'sair:' + conta, []) or []
+        if pedidos:
+            self.kv.jset(P + 'sair:' + conta, [], ex=60)
+        for x in abertos:
+            if x['i'] in pedidos:
+                try:
+                    c.req({'sell': int(x['cid']), 'price': 0}, 6)
+                except Exception as e:
+                    log('venda', conta[-3:], e)
+        mudou = False
+        for x in abertos:
+            try:
+                m = c.req({'proposal_open_contract': 1, 'contract_id': int(x['cid'])}, 6)
+            except PermissionError:
+                raise
+            except Exception:
+                continue
+            p = m.get('proposal_open_contract') or {}
+            if not p:
+                continue
+            bp = float(p.get('buy_price') or x['st']) or x['st']
+            for k in ('high_barrier', 'low_barrier', 'current_spot'):
+                if p.get(k) is not None:
+                    R[{'high_barrier': 'hb', 'low_barrier': 'lb', 'current_spot': 'spot'}[k]] = float(p[k])
+            if p.get('tick_count') is not None or p.get('tick_passed') is not None:
+                R['tk'] = int(p.get('tick_passed') or p.get('tick_count') or 0)
+            vend = p.get('is_sold') or p.get('status') in ('won', 'lost', 'sold')
+            if vend:
+                try:
+                    lucro = float(p.get('profit'))
+                except Exception:
+                    lucro = float(p.get('sell_price') or 0) - bp
+                x['pl'] = r2(lucro)
+                x['m'] = round((bp + lucro) / bp, 3) if lucro > 0 else x['m']
+                x['est'] = 'saiu' if lucro > 0 else 'caiu'
+                mudou = True
+            else:
+                try:
+                    v = float(p.get('bid_price') or 0)
+                    if v > 0:
+                        x['m'] = round(v / bp, 3)
+                except Exception:
+                    pass
+        vivos = [x for x in R['ents'] if x['est'] == 'dentro']
+        ref = max([x['m'] for x in vivos] or [max([x['m'] for x in R['ents']] or [1.0])])
+        if ref > R['mx'] + 1e-6:
+            R['mx'] = ref
+            R['curva'] = (R.get('curva') or [1.0])[-400:] + [ref]
+            mudou = True
+        if any(x['est'] == 'caiu' for x in R['ents']):
+            R['caiu'] = True
+        u['rod'] = R
+        self.salva(conta, u)
+        self.snap(conta, R)
+        if not vivos:
+            return self.fecha(conta, self.cfg(conta), R)
+        time.sleep(0.35)
+
+    def fecha(self, conta, u, R):
+        ss = u.get('sess') or sess_nova()
+        res = 0.0
+        ents = u.get('ents') or []
+        for x in R.get('ents', []):
+            pl = float(x.get('pl') or 0)
+            res += pl
+            ss['n'] = int(ss['n']) + 1
+            e = ents[x['i']] if x['i'] < len(ents) else None
+            if pl > 0:
+                ss['w'] = int(ss['w']) + 1
+                if e:
+                    e['cur'] = e['st']
+            else:
+                ss['l'] = int(ss['l']) + 1
+                if e:
+                    gm = float(e.get('gm') or 0)
+                    e['cur'] = r2(min(float(e.get('cur') or e['st']) * gm, float(e['st']) * 20)) if gm > 1 else e['st']
+            self.op_log(conta, {'t': int(time.time()), 'cid': x['cid'], 'pl': r2(pl), 'stake': r2(x['st']), 'g': 0, 'tipo': 'Entrada %d · %s' % (x['i'] + 1, ('saiu em ' + fx(x['m'])) if pl > 0 else 'caiu'), 'nome': NOME.get(R.get('mk'), R.get('mk'))})
+            _extrato(conta, u.get('tipo'), x['cid'], R.get('mk'), x['st'], pl, 'ACCU %d%%' % round(float(R.get('g') or 0) * 100))
+        ss['rds'] = int(ss.get('rds') or 0) + 1
+        ss['pl'] = r2(float(ss['pl']) + res)
+        aviso = None
+        D = float(u.get('deg') or 0)
+        if D > 0:
+            ss['pico'] = max(float(ss.get('pico') or 0), ss['pl'])
+            if ss['pico'] >= 2 * D:
+                pp = r2((math.floor(ss['pico'] / D + 1e-9) - 1) * D)
+                if pp > 0 and (ss.get('piso') is None or pp > float(ss['piso'])):
+                    ss['piso'] = pp
+                    aviso = '🔒 Trava de degrau: lucro guardado %s' % f2(pp)
+        H = self.kv.jget(P + 'hist:' + conta, []) or []
+        H.insert(0, {'t': int(time.time()), 'rd': ss['rds'], 'mx': round(float(R.get('mx') or 1), 3), 'caiu': bool(R.get('caiu')), 'res': r2(res)})
+        self.kv.jset(P + 'hist:' + conta, H[:300], ex=86400 * 7)
+        u['sess'], u['ents'], u['rod'] = ss, ents, None
+        u['fase'] = 'Rodada %d: %s' % (ss['rds'], fs(res))
+        u['prox'] = time.time() + max(3.0, float(u.get('esp') or 3))
+        self.salva(conta, u)
+        self.snap(conta, dict(R, fase='fim', aberta=False, res=r2(res)))
+        self.op_log(conta, {'t': int(time.time()), 'aviso': '%s Rodada %d %s em %s · %s' % ('🔴' if R.get('caiu') else '🟢', ss['rds'], 'rompeu o corredor' if R.get('caiu') else 'fechou', fx(R.get('mx') or 1), fs(res))})
+        if aviso:
+            self.op_log(conta, {'t': int(time.time()), 'aviso': aviso})
+        if not self.ligado(conta):
+            return
+        pl = float(ss['pl'])
+        if float(u.get('meta') or 0) > 0 and pl >= float(u['meta']) - 1e-9:
+            return self.para(conta, '🎯 META BATIDA: %s (meta %s)' % (fs(pl), f2(u['meta'])))
+        if float(u['stop']) > 0 and -pl >= float(u['stop']) - 1e-9:
+            return self.para(conta, '⛔ STOP DA SESSÃO: %s (limite %s)' % (fs(pl), f2(u['stop'])))
+        if ss.get('piso') is not None and pl <= float(ss['piso']) + 1e-9:
+            return self.para(conta, '🎯 META (trava de degrau): o lucro voltou até o valor guardado. Sessão: %s' % fs(pl))
+
+
+def register_nuvem_turbo(app):
+    from flask import request, jsonify
+    nv = NuvemTurbo()
+
+    @app.before_request
+    def _nturbo_garante():
+        try:
+            if nv.pid == os.getpid() or time.time() - getattr(nv, '_chk', 0) < 10:
+                return
+            nv._chk = time.time()
+            if nv.lista():
+                nv.garante()
+        except Exception:
+            pass
+
+    cache = {}
+
+    def dono(d):
+        tok, conta = str(d.get('token') or '').strip(), str(d.get('conta') or '').strip()
+        if not tok or not conta:
+            return None, 'faltou token ou conta'
+        h = hashlib.sha256((tok + '|' + conta).encode()).hexdigest()
+        cc = cache.get(h)
+        if cc and time.time() - cc[0] < 120:
+            return cc[1], None
+        try:
+            ac = [a for a in contas_do_token(tok) if str(a.get('account_id')) == conta]
+        except PermissionError:
+            return None, 'sua sessão na Deriv expirou: entre de novo'
+        except Exception as e:
+            return None, 'Deriv não respondeu (%s)' % str(e)[:60]
+        if not ac:
+            return None, 'essa conta não é deste login'
+        info = {'tipo': ac[0].get('account_type'), 'moeda': ac[0].get('currency') or 'USD', 'saldo': ac[0].get('balance')}
+        if len(cache) > 3000:
+            cache.clear()
+        cache[h] = (time.time(), info)
+        return info, None
+
+    def num(v, d, lo, hi):
+        try:
+            return max(lo, min(hi, float(str(v).replace(',', '.'))))
+        except Exception:
+            return d
+
+    def publico(u):
+        return {k: v for k, v in u.items() if k not in ('tok',)}
+
+    @app.route('/api/nuvem-turbo/ligar', methods=['POST'])
+    def _nturbo_ligar():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        if str(info.get('tipo')) == 'real':
+            nvp = _nivel_plano(str(d.get('token') or ''))
+            if nvp is None:
+                return jsonify({'ok': False, 'erro': 'não consegui confirmar o seu plano agora; tente de novo em instantes'}), 503
+            if nvp < NIVEL_PLANO:
+                return jsonify({'ok': False, 'erro': 'Conta real exige o plano Pro. Na conta demo é liberado.'}), 403
+        conta = str(d['conta'])
+        cf = d.get('cfg') or {}
+        u = nv.cfg(conta)
+        if (u.get('rod') or {}).get('aberta'):
+            return jsonify({'ok': False, 'erro': 'ainda tem uma rodada aberta; espere ela terminar'}), 400
+        ents = []
+        for e in (cf.get('ents') or [])[:3]:
+            st = r2(num(e.get('st'), 1, 1, 5000))
+            gm = num(e.get('gm'), 0, 0, 3)
+            ents.append({'st': st, 'cur': st, 'sx': round(num(e.get('sx'), 1.5, 1.05, 100), 2), 'on': bool(e.get('on', True)), 'gm': gm if gm in GALES else 0})
+        if not ents:
+            return jsonify({'ok': False, 'erro': 'configure pelo menos uma entrada'}), 400
+        ne = int(num(cf.get('ne'), 2, 1, 3))
+        ne = min(ne, len(ents))
+        g = num(cf.get('g'), 0.03, 0.01, 0.05)
+        g = min(TAXAS, key=lambda t: abs(t - g))
+        mk = cf.get('mk') if cf.get('mk') in MERC else '1HZ100V'
+        total = sum(e['st'] for e in ents[:ne])
+        stop = r2(num(cf.get('stop'), 50, 1, 1000000))
+        if stop < total:
+            return jsonify({'ok': False, 'erro': 'o stop precisa ser maior que o total de uma rodada (%s)' % f2(total)}), 400
+        u.update({'conta': conta, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'parado': '', 't_lig': int(time.time()), 't_parou': None,
+                  'mk': mk, 'g': g, 'ne': ne, 'ents': ents, 'meta': r2(num(cf.get('meta'), 10, 0, 1000000)), 'stop': stop, 'deg': r2(num(cf.get('deg'), 0, 0, 1000000)),
+                  'esp': num(cf.get('esp'), 3, 3, 60), 'sess': sess_nova(), 'rod': None, 'prox': time.time() + 2, 'fase': 'Ligado · primeira rodada em instantes', 'v': VERSAO})
+        nv.salva(conta, u)
+        nv.liga(conta, True)
+        L = nv.lista()
+        if conta not in L:
+            L.append(conta)
+            nv.kv.jset(K_LISTA, L)
+        nv.kv.jset(P + 'hist:' + conta, [], ex=86400 * 7)
+        nv.garante()
+        nv.op_log(conta, {'t': int(time.time()), 'aviso': '⚡ ALPHA TURBO LIGADO NA NUVEM · conta %s · %s · turbo %d%% · %d entrada(s): %s · meta %s · stop %s%s' % (
+            info['tipo'].upper(), NOME.get(mk, mk), round(g * 100), ne, ' + '.join('%s→%s%s' % (f2(e['st']), fx(e['sx']) if e['on'] else 'mão', (' gale ×%s' % ('%g' % e['gm']).replace('.', ',')) if e['gm'] else '') for e in ents[:ne]),
+            f2(u['meta']), f2(stop), ' · degrau %s' % f2(u['deg']) if u['deg'] else '')})
+        return jsonify({'ok': True, 'cfg': publico(u)})
+
+    @app.route('/api/nuvem-turbo/desligar', methods=['POST'])
+    def _nturbo_desligar():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        conta = str(d['conta'])
+        if nv.ligado(conta):
+            nv.para(conta, '■ Desligado por você. Sessão: %s' % fs(((nv.cfg(conta).get('sess') or {}).get('pl')) or 0))
+        return jsonify({'ok': True})
+
+    @app.route('/api/nuvem-turbo/sair', methods=['POST'])
+    def _nturbo_sair():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        conta = str(d['conta'])
+        i = int(num(d.get('i'), -1, -1, 2))
+        L = nv.kv.jget(P + 'sair:' + conta, []) or []
+        if i >= 0 and i not in L:
+            L.append(i)
+        nv.kv.jset(P + 'sair:' + conta, L, ex=60)
+        return jsonify({'ok': True})
+
+    @app.route('/api/nuvem-turbo/zerar', methods=['POST'])
+    def _nturbo_zerar():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        conta = str(d['conta'])
+        if nv.ligado(conta):
+            return jsonify({'ok': False, 'erro': 'desligue o robô antes de zerar'}), 400
+        u = nv.cfg(conta)
+        u['sess'], u['parado'] = sess_nova(), ''
+        nv.salva(conta, u)
+        nv.kv.jset(P + 'ops:' + conta, [], ex=86400 * 30)
+        nv.kv.jset(P + 'hist:' + conta, [], ex=86400 * 7)
+        return jsonify({'ok': True})
+
+    @app.route('/api/nuvem-turbo/estado', methods=['POST'])
+    def _nturbo_estado():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        conta = str(d['conta'])
+        u = nv.cfg(conta)
+        if u:
+            u['ligado'] = nv.ligado(conta)
+        r = jsonify({'ok': True, 'versao': VERSAO, 'cfg': publico(u) if u else None, 'rod': nv.kv.jget(P + 'rod:' + conta) if u else None,
+                     'ops': (nv.kv.jget(P + 'ops:' + conta, []) or [])[:int(num(d.get('n'), 40, 1, 120))], 'hist': (nv.kv.jget(P + 'hist:' + conta, []) or [])[:200],
+                     'saldo': info.get('saldo'), 'tipo': info.get('tipo'), 'lider': bool(nv.kv.get(K_LIDER))})
+        r.headers['Cache-Control'] = 'no-store'
+        return r
+
+    @app.route('/api/admin/nuvem-turbo', methods=['GET'])
+    def _nturbo_admin():
+        s = os.environ.get('ADMIN_SENHA', '')
+        if not s or request.headers.get('X-Admin-Token') != s:
+            return jsonify({'ok': False}), 403
+        out = []
+        for conta in nv.lista():
+            u = nv.cfg(conta)
+            ss = u.get('sess') or {}
+            out.append({'conta': conta[:3] + '…' + conta[-3:], 'tipo': u.get('tipo'), 'ligado': nv.ligado(conta), 'parado': u.get('parado'), 'pl': ss.get('pl'), 'rds': ss.get('rds'), 'w': ss.get('w'), 'l': ss.get('l')})
+        return jsonify({'ok': True, 'versao': VERSAO, 'lider': nv.lider, 'pessoas': out})
+
+    log('%s registrada' % VERSAO)
+    return nv
