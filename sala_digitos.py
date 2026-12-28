@@ -483,6 +483,10 @@ class Ponte(object):
             st3 = r3.get('status') or ''
             mem = st3 in ('creator', 'administrator', 'member') or (st3 == 'restricted' and bool(r3.get('is_member')))
         self.cache[pessoa] = (True, bool(mem), time.time())
+        try:   # TG-MEMBRO-FRESCO-V1: o resultado vale para todos os servidores (antes ficava so na memoria de um deles)
+            self.kv.set('sala_dig:tgmem:' + pessoa, ('1|' if mem else '0|') + str(time.time()), ex=3600)
+        except Exception:
+            pass
         return True, bool(mem)
 
     def membro(self, pessoa, forca=False):
@@ -495,6 +499,22 @@ class Ponte(object):
             else:
                 ant = (False, False, time.time())
             self.cache[pessoa] = ant
+        if ant[0] and not ant[1]:   # TG-MEMBRO-FRESCO-V1: 'nao esta no canal' nunca fica preso na memoria deste servidor
+            try:
+                v = self.kv.get('sala_dig:tgmem:' + pessoa) or ''
+                if v.startswith('1|') and time.time() - float(v[2:]) < 900:
+                    ant = (True, True, float(v[2:]))
+                    self.cache[pessoa] = ant
+                elif forca:
+                    us = getattr(self, '_us', None)
+                    if us is None:
+                        us = self._us = {}
+                    if time.time() - us.get(pessoa, 0) > 5:
+                        us[pessoa] = time.time()
+                        _l, _m = self._confere(pessoa)
+                        ant = (_l, _m, time.time())
+            except Exception:
+                pass
         idade = time.time() - ant[2]
         if ant[0] and ((forca and idade > 6) or idade > (600 if ant[1] else 15)):
             self.pend.add(pessoa)
