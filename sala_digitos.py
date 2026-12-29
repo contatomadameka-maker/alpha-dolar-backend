@@ -491,6 +491,11 @@ class Ponte(object):
 
     def membro(self, pessoa, forca=False):
         """Resposta imediata (memoria). Se estiver velho ou pedirem, agenda conferencia em segundo plano."""
+        try:   # TG-LIBERAR-V1: liberado pelo admin (caso de Telegram que nao aparece no canal)
+            if self.kv.get('sala_dig:tglivre:' + pessoa) == '1':
+                return True, True
+        except Exception:
+            pass
         ant = self.cache.get(pessoa)
         if ant is None or (not ant[0] and time.time() - ant[2] > 4):   # SALA-TG-V5: a ligacao pode ter sido feita no outro servidor
             uid = self.kv.get('sala_dig:tguser:' + pessoa)
@@ -1597,6 +1602,49 @@ def register_sala_digitos(app, get_redis=None, parar_antigo=None):
         cod = uuid.uuid4().hex[:12]
         kv.set('sala_dig:tgcod:' + cod, p, ex=900)
         return jsonify({'ok': True, 'link': 'https://t.me/%s?start=%s' % (bu, cod), 'canal': _canal_req()})
+
+    def _tgd_admin():   # TG-LIBERAR-V1
+        from flask import request as _rq0
+        s = os.environ.get('ADMIN_SENHA', '')
+        return bool(s) and _rq0.headers.get('X-Admin-Token') == s
+
+    @app.route('/api/admin/sala-digitos/tg-diag', methods=['GET'])
+    def _sdig_tg_diag():
+        from flask import request as _rq, jsonify as _js
+        if not _tgd_admin():
+            return _js({'ok': False}), 403
+        p = str(_rq.args.get('pessoa') or '').strip()
+        kv = ponte.kv
+        uid = kv.get('sala_dig:tguser:' + p) if p else None
+        out = {'ok': True, 'pessoa': p, 'telegram_ligado': uid, 'liberado_admin': kv.get('sala_dig:tglivre:' + p) == '1', 'memoria_servidor': kv.get('sala_dig:tgmem:' + p),
+               'outra_pessoa_com_esse_telegram': kv.get('sala_dig:tguid:' + str(uid)) if uid else None}
+        if uid:
+            try:
+                ok, e, j = _tg_http('getChatMember', {'user_id': int(uid)})
+                r = (j or {}).get('result') or {}
+                out['canal'] = {'ok': ok, 'erro': str(e)[:200] if e else '', 'status': r.get('status'), 'is_member': r.get('is_member'), 'nome': ((r.get('user') or {}).get('first_name') or '') + ' @' + str((r.get('user') or {}).get('username') or '')}
+            except Exception as ex:
+                out['canal'] = {'ok': False, 'erro': str(ex)[:200]}
+        return _js(out)
+
+    @app.route('/api/admin/sala-digitos/tg-liberar', methods=['POST'])
+    def _sdig_tg_liberar():
+        from flask import request as _rq, jsonify as _js
+        if not _tgd_admin():
+            return _js({'ok': False}), 403
+        d = _rq.get_json(silent=True) or {}
+        p = str(d.get('pessoa') or '').strip()
+        if not p:
+            return _js({'ok': False, 'erro': 'faltou pessoa'}), 400
+        if d.get('on', True):
+            ponte.kv.set('sala_dig:tglivre:' + p, '1')
+        else:
+            ponte.kv.delete('sala_dig:tglivre:' + p)
+        try:
+            ponte.cache.pop(p, None)
+        except Exception:
+            pass
+        return _js({'ok': True, 'pessoa': p, 'liberado': bool(d.get('on', True))})
 
     @app.route('/api/sala-digitos/tg/status', methods=['GET'])
     def _sd_tg_status():
