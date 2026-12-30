@@ -16,7 +16,7 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, Conexao, contas_do_token, log as _log   # noqa
 
-VERSAO = 'NUVEM-TURBO-V1'
+VERSAO = 'NUVEM-TURBO-V2'
 P = 'nuvem_turbo:'
 K_LISTA, K_LIDER = P + 'lista', P + 'lider'
 BRT = timezone(timedelta(hours=-3))
@@ -191,6 +191,14 @@ class NuvemTurbo(object):
                 log('trabalha', conta[-3:], e)
                 time.sleep(2)
 
+    def _ordem_mercados(self, u):
+        pool = [m for m in (u.get('pool') or []) if m in MERC]
+        if not pool:
+            pool = list(MERC)
+        mk = u.get('mk')
+        ordem = ([mk] if mk in pool else []) + [m for m in pool if m != mk]
+        return ordem or list(MERC)
+
     def abre(self, conta, c, u):
         ss = u.get('sess') or sess_nova()
         ents = [e for e in (u.get('ents') or [])[:int(u.get('ne') or 2)]]
@@ -203,11 +211,14 @@ class NuvemTurbo(object):
         if ss.get('piso') is not None and pl - total < float(ss['piso']) - 1e-9:
             return self.para(conta, '🎯 META (trava de degrau): a próxima rodada (%s) poderia levar a sessão abaixo do lucro guardado (%s). Sessão: %s' % (f2(total), f2(ss['piso']), fs(pl)))
         rd = int(ss.get('rds') or 0) + 1
-        mk, g = u['mk'], float(u['g'])
-        R = {'fase': 'on', 'rd': rd, 'aberta': True, 't0': time.time(), 'mk': mk, 'g': g, 'mx': 1.0, 'curva': [1.0], 'ents': [], 'hb': None, 'lb': None, 'spot': None}
+        g = float(u['g'])
+        ORD = self._ordem_mercados(u)
+        off = int(ss.get('mkoff') or 0) if u.get('auto_mk') else 0
+        R = {'fase': 'on', 'rd': rd, 'aberta': True, 't0': time.time(), 'mk': ORD[off % len(ORD)], 'g': g, 'mx': 1.0, 'curva': [1.0], 'ents': []}
         for i, e in enumerate(ents):
+            mkt = ORD[(off + i) % len(ORD)]   # uma entrada por mercado (a Deriv so aceita 1 ACCU por mercado)
             st = r2(max(1.0, float(e.get('cur') or e['st'])))
-            par = {'contract_type': 'ACCU', 'amount': st, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'growth_rate': g, 'underlying_symbol': mk}
+            par = {'contract_type': 'ACCU', 'amount': st, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'growth_rate': g, 'underlying_symbol': mkt}
             if e.get('on', True):
                 tp = math.floor(st * (float(e['sx']) - 1) * 100 + 1e-6) / 100.0
                 if tp >= 0.01:
@@ -219,13 +230,13 @@ class NuvemTurbo(object):
                 r = c.req({'buy': 1, 'price': st, 'parameters': p2}, 8)
             if r.get('error'):
                 m = str(r['error'].get('message') or 'recusada')
-                self.op_log(conta, {'t': int(time.time()), 'aviso': '⚠ A Deriv não aceitou a entrada %d (%s): %s' % (i + 1, f2(st), m[:140])})
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '⚠ A Deriv não aceitou a entrada %d em %s (%s): %s' % (i + 1, NOME.get(mkt, mkt), f2(st), m[:140])})
                 if 'insufficient' in m.lower() or 'balance' in m.lower() or 'saldo' in m.lower():
                     self.para(conta, '⛔ Saldo insuficiente para a rodada.')
                     break
                 continue
             b = r.get('buy') or {}
-            R['ents'].append({'i': i, 'cid': str(b.get('contract_id')), 'st': float(b.get('buy_price') or st), 'sx': float(e['sx']), 'auto': bool(e.get('on', True)), 'est': 'dentro', 'm': 1.0, 'pl': None})
+            R['ents'].append({'i': i, 'cid': str(b.get('contract_id')), 'mk': mkt, 'st': float(b.get('buy_price') or st), 'sx': float(e['sx']), 'auto': bool(e.get('on', True)), 'est': 'dentro', 'm': 1.0, 'pl': None, 'hb': None, 'lb': None, 'spot': None})
         if not R['ents']:
             return
         u = self.cfg(conta)
@@ -233,7 +244,7 @@ class NuvemTurbo(object):
         u['fase'] = 'Rodada %d aberta' % rd
         self.salva(conta, u)
         self.snap(conta, R)
-        self.op_log(conta, {'t': int(time.time()), 'aviso': '⚡ Rodada %d · %s · turbo %d%% · %s' % (rd, NOME.get(mk, mk), round(g * 100), ' + '.join('%s→%s' % (f2(x['st']), fx(x['sx']) if x['auto'] else 'mão') for x in R['ents']))})
+        self.op_log(conta, {'t': int(time.time()), 'aviso': '⚡ Rodada %d · turbo %d%% · %s' % (rd, round(g * 100), ' + '.join('%s %s→%s' % (f2(x['st']), NOME.get(x['mk'], x['mk']), fx(x['sx']) if x['auto'] else 'mão') for x in R['ents']))})
 
     def acompanha(self, conta, c):
         u = self.cfg(conta)
@@ -264,9 +275,9 @@ class NuvemTurbo(object):
             bp = float(p.get('buy_price') or x['st']) or x['st']
             for k in ('high_barrier', 'low_barrier', 'current_spot'):
                 if p.get(k) is not None:
-                    R[{'high_barrier': 'hb', 'low_barrier': 'lb', 'current_spot': 'spot'}[k]] = float(p[k])
+                    x[{'high_barrier': 'hb', 'low_barrier': 'lb', 'current_spot': 'spot'}[k]] = float(p[k])
             if p.get('tick_count') is not None or p.get('tick_passed') is not None:
-                R['tk'] = int(p.get('tick_passed') or p.get('tick_count') or 0)
+                x['tk'] = int(p.get('tick_passed') or p.get('tick_count') or 0)
             vend = p.get('is_sold') or p.get('status') in ('won', 'lost', 'sold')
             if vend:
                 try:
@@ -317,10 +328,12 @@ class NuvemTurbo(object):
                 if e:
                     gm = float(e.get('gm') or 0)
                     e['cur'] = r2(min(float(e.get('cur') or e['st']) * gm, float(e['st']) * 20)) if gm > 1 else e['st']
-            self.op_log(conta, {'t': int(time.time()), 'cid': x['cid'], 'pl': r2(pl), 'stake': r2(x['st']), 'g': 0, 'tipo': 'Entrada %d · %s' % (x['i'] + 1, ('saiu em ' + fx(x['m'])) if pl > 0 else 'caiu'), 'nome': NOME.get(R.get('mk'), R.get('mk'))})
-            _extrato(conta, u.get('tipo'), x['cid'], R.get('mk'), x['st'], pl, 'ACCU %d%%' % round(float(R.get('g') or 0) * 100))
+            self.op_log(conta, {'t': int(time.time()), 'cid': x['cid'], 'pl': r2(pl), 'stake': r2(x['st']), 'g': 0, 'tipo': 'Entrada %d · %s' % (x['i'] + 1, ('saiu em ' + fx(x['m'])) if pl > 0 else 'caiu'), 'nome': NOME.get(x.get('mk'), x.get('mk'))})
+            _extrato(conta, u.get('tipo'), x['cid'], x.get('mk') or R.get('mk'), x['st'], pl, 'ACCU %d%%' % round(float(R.get('g') or 0) * 100))
         ss['rds'] = int(ss.get('rds') or 0) + 1
         ss['pl'] = r2(float(ss['pl']) + res)
+        if u.get('auto_mk') and (res < 0 or R.get('caiu')):
+            ss['mkoff'] = (int(ss.get('mkoff') or 0) + 1) % len(self._ordem_mercados(u))
         aviso = None
         D = float(u.get('deg') or 0)
         if D > 0:
@@ -429,12 +442,14 @@ def register_nuvem_turbo(app):
         g = num(cf.get('g'), 0.03, 0.01, 0.05)
         g = min(TAXAS, key=lambda t: abs(t - g))
         mk = cf.get('mk') if cf.get('mk') in MERC else '1HZ100V'
+        pool = [m for m in (cf.get('pool') or []) if m in MERC]
+        auto_mk = bool(cf.get('auto_mk'))
         total = sum(e['st'] for e in ents[:ne])
         stop = r2(num(cf.get('stop'), 50, 1, 1000000))
         if stop < total:
             return jsonify({'ok': False, 'erro': 'o stop precisa ser maior que o total de uma rodada (%s)' % f2(total)}), 400
         u.update({'conta': conta, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'parado': '', 't_lig': int(time.time()), 't_parou': None,
-                  'mk': mk, 'g': g, 'ne': ne, 'ents': ents, 'meta': r2(num(cf.get('meta'), 10, 0, 1000000)), 'stop': stop, 'deg': r2(num(cf.get('deg'), 0, 0, 1000000)),
+                  'mk': mk, 'pool': pool, 'auto_mk': auto_mk, 'g': g, 'ne': ne, 'ents': ents, 'meta': r2(num(cf.get('meta'), 10, 0, 1000000)), 'stop': stop, 'deg': r2(num(cf.get('deg'), 0, 0, 1000000)),
                   'esp': num(cf.get('esp'), 3, 3, 60), 'sess': sess_nova(), 'rod': None, 'prox': time.time() + 2, 'fase': 'Ligado · primeira rodada em instantes', 'v': VERSAO})
         nv.salva(conta, u)
         nv.liga(conta, True)
