@@ -565,6 +565,11 @@ def register_nuvem_mente(app):
             return jsonify({'ok': False, 'erro': err}), 403
         conta = str(d['conta'])
         nv.kv.jset(P + 'sair:' + conta, [0], ex=60)
+        nv.garante()
+        L = nv.lista()
+        if conta not in L:
+            L.append(conta)
+            nv.kv.jset(K_LISTA, L)
         return jsonify({'ok': True})
 
     @app.route('/api/nuvem-mente/zerar', methods=['POST'])
@@ -590,6 +595,14 @@ def register_nuvem_mente(app):
         if err:
             return jsonify({'ok': False, 'erro': err}), 403
         conta = str(d['conta'])
+        nv.garante()   # religa a thread do robô se o Render reiniciou
+        # reanexa esta conta ao loop se ela ficou ligada ou com operação aberta após um reinício
+        u0 = nv.cfg(conta)
+        if u0 and (nv.ligado(conta) or (u0.get('rod') or {}).get('aberta')):
+            L = nv.lista()
+            if conta not in L:
+                L.append(conta)
+                nv.kv.jset(K_LISTA, L)
         u = nv.cfg(conta)
         cf = publico(u) if u else {}
         if cf:
