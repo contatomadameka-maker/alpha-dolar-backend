@@ -345,6 +345,16 @@ class NuvemTurbo(object):
             mudou = True
         if any(x['est'] == 'caiu' for x in R['ents']):
             R['caiu'] = True
+        # tempo máximo por rodada: fecha entradas presas (que não bateram o alvo) e troca de mercado
+        tmax = float(u.get('tmax') or 0)
+        if tmax > 0 and vivos and not R.get('_timeout') and (time.time() - float(R.get('t0') or time.time())) > tmax:
+            R['_timeout'] = True
+            for x in vivos:
+                try:
+                    c.req({'sell': int(x['cid']), 'price': 0}, 6)
+                except Exception as e:
+                    log('sell timeout', conta[-3:], e)
+            self.op_log(conta, {'t': int(time.time()), 'aviso': '⏱ Tempo limite da rodada: fechei o que não bateu o alvo e vou trocar de mercado.'})
         u['rod'] = R
         self.salva(conta, u)
         self.snap(conta, R)
@@ -380,7 +390,7 @@ class NuvemTurbo(object):
         ss['rds'] = int(ss.get('rds') or 0) + 1
         ss['pl'] = r2(float(ss['pl']) + res)
         ss['seg'] = (int(ss.get('seg') or 0) + 1) if res < 0 else 0
-        if u.get('auto_mk') and (res < 0 or R.get('caiu')):
+        if u.get('auto_mk') and (res < 0 or R.get('caiu') or R.get('_timeout')):
             ss['mkoff'] = (int(ss.get('mkoff') or 0) + 1) % len(self._ordem_mercados(u))
         aviso = None
         D = float(u.get('deg') or 0)
@@ -495,7 +505,7 @@ def register_nuvem_cturbo(app):
             return jsonify({'ok': False, 'erro': 'o stop precisa ser maior que o total de uma rodada (%s)' % f2(total)}), 400
         u.update({'conta': conta, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'parado': '', 't_lig': int(time.time()), 't_parou': None,
                   'mk': mk, 'pool': pool, 'auto_mk': auto_mk, 'mult': mult, 'ne': ne, 'ents': ents, 'meta': r2(num(cf.get('meta'), 10, 0, 1000000)), 'stop': stop, 'deg': r2(num(cf.get('deg'), 0, 0, 1000000)),
-                  'esp': num(cf.get('esp'), 3, 3, 60), 'freio': int(num(cf.get('freio'), 0, 0, 20)), 'sess': sess_nova(), 'rod': None, 'prox': time.time() + 2, 'fase': 'Ligado · primeira rodada em instantes', 'v': VERSAO})
+                  'esp': num(cf.get('esp'), 3, 3, 60), 'freio': int(num(cf.get('freio'), 0, 0, 20)), 'tmax': int(num(cf.get('tmax'), 150, 0, 1800)), 'sess': sess_nova(), 'rod': None, 'prox': time.time() + 2, 'fase': 'Ligado · primeira rodada em instantes', 'v': VERSAO})
         nv.salva(conta, u)
         nv.liga(conta, True)
         L = nv.lista()

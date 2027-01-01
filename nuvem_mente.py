@@ -93,7 +93,7 @@ FERRAMENTA = {
 }
 
 
-def _ia_decide(series, markets):
+def _ia_decide(series, markets, evitar=None):
     """series: {mk: [precos...]}. Retorna (dict, erro)."""
     key = os.environ.get('ANTHROPIC_API_KEY', '').strip().strip('"').strip("'").strip()
     if not key:
@@ -105,8 +105,12 @@ def _ia_decide(series, markets):
             linhas.append('%s (%s): %s' % (mk, NOME.get(mk, mk), ', '.join('%.5f' % v for v in s[-24:])))
     if not linhas:
         return None, 'sem dados de mercado (history vazio)'
-    user = ('Series de precos recentes (mais antigo -> mais novo):\n' + '\n'.join(linhas) +
-            '\n\nEscolha o melhor mercado e a direcao agora. Use WAIT se nada estiver claro.')
+    user = 'Series de precos recentes (mais antigo -> mais novo):\n' + '\n'.join(linhas)
+    if evitar:
+        user += ('\n\nEVITE operar nestes mercados agora (vieram de perda recente / estao ruins): %s. '
+                 'Prefira OUTRO mercado com tendencia clara; so volte a um deles se o setup estiver muito obvio.'
+                 % ', '.join(NOME.get(m, m) for m in evitar))
+    user += '\n\nEscolha o melhor mercado e a direcao agora. Use WAIT se nada estiver claro.'
     corpo = {'model': MODELO, 'max_tokens': 500, 'system': SISTEMA, 'tools': [FERRAMENTA],
              'tool_choice': {'type': 'tool', 'name': 'decisao'}, 'messages': [{'role': 'user', 'content': user}]}
     req = urllib.request.Request('https://api.anthropic.com/v1/messages',
@@ -291,12 +295,20 @@ class NuvemMente(object):
         if float(u.get('stop') or 0) > 0 and max(0.0, -pl) + val > float(u['stop']) + 1e-9:
             return self.para(conta, '⛔ STOP PROTEGIDO: a próxima entrada (%s) passaria do limite de %s. Sessão: %s' % (f2(val), f2(u['stop']), fs(pl)))
         mercados = [m for m in (u.get('mercados') or []) if m in MERC_OK] or ['cryETHUSD']
+        # cooldown: evita mercados que acabaram de dar perda, forcando rotacao
+        agora = time.time()
+        cd = {k: v for k, v in (ss.get('cd') or {}).items() if float(v) > agora}
+        ss['cd'] = cd
+        u['sess'] = ss
+        evitar = list(cd.keys())
+        if len(evitar) >= len(mercados):   # nunca bloqueia todos: mantem so o mais recente
+            evitar = sorted(evitar, key=lambda k: cd[k], reverse=True)[:max(1, len(mercados) - 1)]
         series = {}
         for mk in mercados:
             s = _hist(c, mk, 40)
             if s:
                 series[mk] = s
-        dec, err = _ia_decide(series, mercados)
+        dec, err = _ia_decide(series, mercados, evitar)
         ia = {'t': int(time.time())}
         if err or not dec:
             ia.update({'conf': 0, 'dir': 'WAIT', 'motivo': 'IA sem leitura agora (%s)' % (err or '—')})
@@ -455,6 +467,11 @@ class NuvemMente(object):
         else:
             ss['l'] = int(ss.get('l') or 0) + 1
             ss['seg'] = int(ss.get('seg') or 0) + 1
+            cd = ss.get('cd') or {}
+            if R.get('mk'):
+                cd[R.get('mk')] = time.time() + 210   # evita esse mercado por ~3-4 analises
+            ss['cd'] = cd
+            self.op_log(conta, {'t': int(time.time()), 'aviso': '🔄 %s deu perda — vou procurar outro mercado nas próximas análises.' % NOME.get(R.get('mk'), R.get('mk'))})
         H = self.kv.jget(P + 'hist:' + conta, []) or []
         H.insert(0, {'t': int(time.time()), 'rd': ss['rds'], 'mk': R.get('mk'), 'dir': R.get('dir'), 'res': r2(res), 'm': round(float(R.get('mx') or 1), 3)})
         self.kv.jset(P + 'hist:' + conta, H[:300], ex=86400 * 7)
