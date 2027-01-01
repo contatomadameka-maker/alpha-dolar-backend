@@ -372,7 +372,7 @@ def register_nuvem_cturbo(app):
     nv = NuvemTurbo()
 
     @app.before_request
-    def _nturbo_garante():
+    def _ncturbo_garante():
         try:
             if nv.pid == os.getpid() or time.time() - getattr(nv, '_chk', 0) < 10:
                 return
@@ -416,7 +416,7 @@ def register_nuvem_cturbo(app):
         return {k: v for k, v in u.items() if k not in ('tok',)}
 
     @app.route('/api/nuvem-cturbo/ligar', methods=['POST'])
-    def _nturbo_ligar():
+    def _ncturbo_ligar():
         d = request.get_json(silent=True) or {}
         info, err = dono(d)
         if err:
@@ -462,7 +462,7 @@ def register_nuvem_cturbo(app):
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-cturbo/desligar', methods=['POST'])
-    def _nturbo_desligar():
+    def _ncturbo_desligar():
         d = request.get_json(silent=True) or {}
         info, err = dono(d)
         if err:
@@ -473,7 +473,7 @@ def register_nuvem_cturbo(app):
         return jsonify({'ok': True})
 
     @app.route('/api/nuvem-cturbo/sair', methods=['POST'])
-    def _nturbo_sair():
+    def _ncturbo_sair():
         d = request.get_json(silent=True) or {}
         info, err = dono(d)
         if err:
@@ -487,7 +487,7 @@ def register_nuvem_cturbo(app):
         return jsonify({'ok': True})
 
     @app.route('/api/nuvem-cturbo/zerar', methods=['POST'])
-    def _nturbo_zerar():
+    def _ncturbo_zerar():
         d = request.get_json(silent=True) or {}
         info, err = dono(d)
         if err:
@@ -503,7 +503,7 @@ def register_nuvem_cturbo(app):
         return jsonify({'ok': True})
 
     @app.route('/api/nuvem-cturbo/estado', methods=['POST'])
-    def _nturbo_estado():
+    def _ncturbo_estado():
         d = request.get_json(silent=True) or {}
         info, err = dono(d)
         if err:
@@ -519,7 +519,7 @@ def register_nuvem_cturbo(app):
         return r
 
     @app.route('/api/admin/nuvem-cturbo', methods=['GET'])
-    def _nturbo_admin():
+    def _ncturbo_admin():
         s = os.environ.get('ADMIN_SENHA', '')
         if not s or request.headers.get('X-Admin-Token') != s:
             return jsonify({'ok': False}), 403
