@@ -12,7 +12,7 @@ O robo de cada cliente opera no token do proprio cliente, nao neste.
 import os, json, time, uuid, threading
 import urllib.request, urllib.error
 
-VERSAO = 'SALA-VOL-IA-V1'
+VERSAO = 'SALA-VOL-IA-V2'
 P = 'sala_vol:'
 K_LIDER = P + 'lider'
 MODELO = os.environ.get('SALA_VOL_MODELO', 'claude-haiku-4-5-20251001')
@@ -122,15 +122,19 @@ class SalaVol(object):
             return
         self.pid = os.getpid()
         self.eu = '%d-%s' % (os.getpid(), uuid.uuid4().hex[:6])
+        try:
+            self.kv.set(K_LIDER, self.eu, ex=CICLO + 15)   # assume a liderança ao (re)subir
+        except Exception:
+            pass
         threading.Thread(target=self.loop, daemon=True).start()
 
     def lider(self):
         v = self.kv.get(K_LIDER)
         if v == self.eu:
-            self.kv.set(K_LIDER, self.eu, ex=CICLO * 2 + 30)
+            self.kv.set(K_LIDER, self.eu, ex=CICLO + 15)
             return True
         if v in (None, ''):
-            return self.kv.setnx(K_LIDER, self.eu, CICLO * 2 + 30)
+            return self.kv.setnx(K_LIDER, self.eu, CICLO + 15)
         return False
 
     def _descobre_conta(self, tok):
