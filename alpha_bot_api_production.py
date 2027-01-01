@@ -4619,6 +4619,11 @@ try:
 
     from nuvem_cturbo import register_nuvem_cturbo
     register_nuvem_cturbo(app)
+    try:
+        from nuvem_mente import register_nuvem_mente
+        register_nuvem_mente(app)
+    except Exception as _eM:
+        print("nuvem_mente falhou:", _eM, flush=True)
 except Exception as _e_ntur:
     print('[Nuvem Turbo] nao registrou:', _e_ntur)
 
