@@ -82,7 +82,7 @@ def _extrato(conta, tipo, cid, sym, stake, pl, tp):
 
 
 def sess_nova():
-    return {'pl': 0.0, 'rds': 0, 'n': 0, 'w': 0, 'l': 0, 'seg': 0, 'pico': 0.0, 'piso': None, 'ini': int(time.time())}
+    return {'pl': 0.0, 'rds': 0, 'n': 0, 'w': 0, 'l': 0, 'seg': 0, 'mk_stat': {}, 'ent_stat': {}, 'pico': 0.0, 'piso': None, 'ini': int(time.time())}
 
 
 class NuvemTurbo(object):
@@ -358,6 +358,11 @@ class NuvemTurbo(object):
             pl = float(x.get('pl') or 0)
             res += pl
             ss['n'] = int(ss['n']) + 1
+            _mk = x.get('mk') or R.get('mk') or ''
+            _ms = ss.setdefault('mk_stat', {}).setdefault(_mk, {'n': 0, 'w': 0, 'pl': 0.0})
+            _ms['n'] += 1; _ms['pl'] = r2(_ms['pl'] + pl); _ms['w'] += (1 if pl > 0 else 0)
+            _es = ss.setdefault('ent_stat', {}).setdefault(str(x['i']), {'n': 0, 'w': 0, 'pl': 0.0})
+            _es['n'] += 1; _es['pl'] = r2(_es['pl'] + pl); _es['w'] += (1 if pl > 0 else 0)
             e = ents[x['i']] if x['i'] < len(ents) else None
             if pl > 0:
                 ss['w'] = int(ss['w']) + 1
