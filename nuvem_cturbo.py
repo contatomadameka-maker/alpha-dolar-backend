@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""NUVEM-TURBO-V1 — Alpha Turbo na nuvem: rodadas no Acumulador (ACCU) da Deriv, com 1 a 3 entradas por rodada.
+"""NUVEM-TURBO-V1 — Alpha Turbo na nuvem: rodadas no Acumulador (ACCU) da Trust, com 1 a 3 entradas por rodada.
 
 Cada rodada: contagem → compra das entradas ligadas (ACCU, taxa 1–5% por tick) → cada entrada sai sozinha no seu
 multiplicador (take profit) ou na mão ("Sair agora" = venda do contrato) → a rodada acaba quando todas fecham
@@ -188,7 +188,7 @@ class NuvemTurbo(object):
                     u['prox'] = time.time() + max(esp, 3)
                     self.salva(conta, u)
             except PermissionError:
-                return self.para(conta, '⛔ SUA SESSÃO NA DERIV EXPIROU: abra o Alpha Turbo e ligue de novo')
+                return self.para(conta, '⛔ SUA SESSÃO NA TRUST EXPIROU: abra o Alpha Turbo e ligue de novo')
             except Exception as e:
                 log('trabalha', conta[-3:], e)
                 time.sleep(2)
@@ -218,21 +218,35 @@ class NuvemTurbo(object):
         off = int(ss.get('mkoff') or 0) if u.get('auto_mk') else 0
         R = {'fase': 'on', 'rd': rd, 'aberta': True, 't0': time.time(), 'mk': ORD[off % len(ORD)], 'g': g, 'mx': 1.0, 'curva': [1.0], 'ents': []}
         for i, e in enumerate(ents):
-            mkt = ORD[(off + i) % len(ORD)]   # uma entrada por mercado (a Deriv so aceita 1 ACCU por mercado)
+            mkt = ORD[(off + i) % len(ORD)]   # uma entrada por mercado
             st = r2(max(1.0, float(e.get('cur') or e['st'])))
             par = {'contract_type': 'ACCU', 'amount': st, 'basis': 'stake', 'currency': u.get('moeda') or 'USD', 'growth_rate': g, 'underlying_symbol': mkt}
             if e.get('on', True):
                 tp = math.floor(st * (float(e['sx']) - 1) * 100 + 1e-6) / 100.0
                 if tp >= 0.01:
                     par['limit_order'] = {'take_profit': tp}
-            r = c.req({'buy': 1, 'price': st, 'parameters': par}, 8)
-            if r.get('error') and 'underlying_symbol' in json.dumps(r['error']):
-                p2 = dict(par)
-                p2['symbol'] = p2.pop('underlying_symbol')
-                r = c.req({'buy': 1, 'price': st, 'parameters': p2}, 8)
-            if r.get('error'):
-                m = str(r['error'].get('message') or 'recusada')
-                self.op_log(conta, {'t': int(time.time()), 'aviso': '⚠ A Deriv não aceitou a entrada %d em %s (%s): %s' % (i + 1, NOME.get(mkt, mkt), f2(st), m[:140])})
+            # Trust: primeiro a cotacao (proposal), depois compra pelo id dela
+            pp = dict(par)
+            pp['proposal'] = 1
+            pr = c.req(pp, 8)
+            if pr.get('error') and 'underlying_symbol' in json.dumps(pr['error']):
+                pp2 = dict(pp)
+                pp2['symbol'] = pp2.pop('underlying_symbol')
+                c.symkey = 'symbol'
+                pr = c.req(pp2, 8)
+            pid = (pr.get('proposal') or {}).get('id')
+            if pid:
+                r = c.req({'buy': pid, 'price': st}, 8)
+            else:
+                r = c.req({'buy': 1, 'price': st, 'parameters': par}, 8)
+                if r.get('error') and 'underlying_symbol' in json.dumps(r['error']):
+                    p3 = dict(par)
+                    p3['symbol'] = p3.pop('underlying_symbol')
+                    r = c.req({'buy': 1, 'price': st, 'parameters': p3}, 8)
+            err = r.get('error') or (pr.get('error') if not pid else None)
+            if err:
+                m = str((err or {}).get('message') or 'recusada')
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '⚠ A Trust não aceitou a entrada %d em %s (%s): %s' % (i + 1, NOME.get(mkt, mkt), f2(st), m[:140])})
                 if 'insufficient' in m.lower() or 'balance' in m.lower() or 'saldo' in m.lower():
                     self.para(conta, '⛔ Saldo insuficiente para a rodada.')
                     break
@@ -395,9 +409,9 @@ def register_nuvem_cturbo(app):
         try:
             ac = [a for a in contas_do_token(tok) if str(a.get('account_id')) == conta]
         except PermissionError:
-            return None, 'sua sessão na Deriv expirou: entre de novo'
+            return None, 'sua sessão na Trust expirou: entre de novo'
         except Exception as e:
-            return None, 'Deriv não respondeu (%s)' % str(e)[:60]
+            return None, 'Trust não respondeu (%s)' % str(e)[:60]
         if not ac:
             return None, 'essa conta não é deste login'
         info = {'tipo': ac[0].get('account_type'), 'moeda': ac[0].get('currency') or 'USD', 'saldo': ac[0].get('balance')}
