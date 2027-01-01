@@ -189,12 +189,27 @@ class NuvemSalaCripto(object):
                 log('trabalha', conta[-3:], e)
                 time.sleep(2)
 
+    def _stake_gale(self, u, ss):
+        """Valor da próxima entrada: base, ou recuperação se houver perda acumulada no ciclo."""
+        base = r2(max(0.35, float(u.get('valor') or 5)))
+        alvo = float(num(u.get('alvo'), 2.0, 1.1, 100))
+        acc = float(ss.get('acc') or 0)
+        stake = base
+        if u.get('gale') and acc > 0.009 and (alvo - 1) > 0.01:
+            stake = base + acc / (alvo - 1)   # ganho na próxima cobre as perdas + o lucro base
+            stake = min(stake, base * float(num(u.get('gale_teto'), 25, 2, 200)))
+        return base, r2(max(0.35, stake))
+
     def segue_sinal(self, conta, c, u):
         ss = u.get('sess') or sess_nova()
         pl = float(ss.get('pl') or 0)
-        val = r2(max(0.35, float(u.get('valor') or 5)))
+        base, val = self._stake_gale(u, ss)
         if float(u.get('stop') or 0) > 0 and max(0.0, -pl) + val > float(u['stop']) + 1e-9:
-            return self.para(conta, '⛔ STOP PROTEGIDO: a próxima entrada (%s) passaria do limite de %s. Sessão: %s' % (f2(val), f2(u['stop']), fs(pl)))
+            # se o gale não cabe no limite, tenta voltar pro valor base antes de parar
+            if val > base + 1e-9 and max(0.0, -pl) + base <= float(u['stop']) + 1e-9:
+                val = base
+            else:
+                return self.para(conta, '⛔ STOP PROTEGIDO: a próxima entrada (%s) passaria do limite de %s. Sessão: %s' % (f2(val), f2(u['stop']), fs(pl)))
         sig = self.sinal_sala()
         u['sala'] = {'nome': sig.get('nome'), 'dir': sig.get('dir'), 'conf': sig.get('conf'),
                      'motivo': sig.get('motivo'), 'pub': bool(sig.get('publicado')), 't': sig.get('t')}
@@ -214,11 +229,13 @@ class NuvemSalaCripto(object):
             return
         u['ult_sig'] = sigt
         self.salva(conta, u)
-        self.abre(conta, c, u, mkt, sig['dir'], int(sig.get('conf') or 0), str(sig.get('motivo') or ''))
+        self.abre(conta, c, u, mkt, sig['dir'], int(sig.get('conf') or 0), str(sig.get('motivo') or ''), val)
 
-    def abre(self, conta, c, u, mkt, direc, conf, motivo):
+    def abre(self, conta, c, u, mkt, direc, conf, motivo, stake=None):
         ss = u.get('sess') or sess_nova()
-        val = r2(max(0.35, float(u.get('valor') or 5)))
+        base = r2(max(0.35, float(u.get('valor') or 5)))
+        val = r2(max(0.35, float(stake if stake is not None else base)))
+        glv = int(ss.get('glv') or 0)
         alvo = float(num(u.get('alvo'), 2.0, 1.1, 100))
         mult = int(num(u.get('mult'), 100, 10, 1000))
         mv = self._mult_ok(c, mkt, mult)
@@ -255,8 +272,9 @@ class NuvemSalaCripto(object):
         u['fase'] = 'Seguiu o sinal: %s %s · %d%%' % (NOME.get(mkt, mkt), 'COMPRA' if direc == 'UP' else 'VENDA', conf)
         self.salva(conta, u)
         self.snap(conta, R)
-        self.op_log(conta, {'t': int(time.time()), 'aviso': '📡 Seguiu o sinal da sala: %s em %s · %s %dx · alvo %s · %d%%' % (
-            'COMPRA' if direc == 'UP' else 'VENDA', NOME.get(mkt, mkt), f2(val), mv, fx(alvo), conf)})
+        gtag = (' · 🔁 gale nível %d (recuperando)' % glv) if (glv > 0 and val > base + 1e-9) else ''
+        self.op_log(conta, {'t': int(time.time()), 'aviso': '📡 Seguiu o sinal da sala: %s em %s · %s %dx · alvo %s · %d%%%s' % (
+            'COMPRA' if direc == 'UP' else 'VENDA', NOME.get(mkt, mkt), f2(val), mv, fx(alvo), conf, gtag)})
 
     def acompanha(self, conta, c):
         u = self.cfg(conta)
@@ -320,12 +338,21 @@ class NuvemSalaCripto(object):
         ss['rds'] = int(ss.get('rds') or 0) + 1
         ss['n'] = int(ss.get('n') or 0) + 1
         ss['pl'] = r2(float(ss.get('pl') or 0) + res)
+        gmax = int(num(u.get('gale_max'), 2, 0, 12))
         if res > 0:
             ss['w'] = int(ss.get('w') or 0) + 1
             ss['seg'] = 0
+            ss['acc'] = 0.0
+            ss['glv'] = 0
         else:
             ss['l'] = int(ss.get('l') or 0) + 1
             ss['seg'] = int(ss.get('seg') or 0) + 1
+            if u.get('gale') and int(ss.get('glv') or 0) + 1 < gmax:
+                ss['glv'] = int(ss.get('glv') or 0) + 1
+                ss['acc'] = r2(float(ss.get('acc') or 0) + abs(res))
+            else:
+                ss['glv'] = 0          # fim do ciclo de gale: absorve e volta pro valor base
+                ss['acc'] = 0.0
         u['sess'], u['rod'] = ss, None
         u['fase'] = 'Fechou %s: %s' % (NOME.get(R.get('mk'), R.get('mk')), fs(res))
         self.salva(conta, u)
@@ -400,6 +427,7 @@ def register_nuvem_salacripto(app):
                   'valor': val, 'alvo': r2(num(cf.get('alvo'), 2.0, 1.1, 100)), 'stop': stop,
                   'meta': r2(num(cf.get('meta'), 0, 0, 1000000)), 'freio': int(num(cf.get('freio'), 3, 0, 20)),
                   'mult': int(num(cf.get('mult'), 100, 10, 1000)), 'tmax': int(num(cf.get('tmax'), 180, 30, 1800)),
+                  'gale': bool(cf.get('gale')), 'gale_max': int(num(cf.get('gale_max'), 2, 0, 12)), 'gale_teto': float(num(cf.get('gale_teto'), 25, 2, 200)),
                   'sess': sess_nova(), 'rod': None, 'sala': {}, 'ult_sig': None,
                   'fase': 'Ligado · seguindo a Sala Cripto IA', 'v': VERSAO})
         nv.salva(conta, u)
