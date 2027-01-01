@@ -4620,6 +4620,11 @@ try:
     from nuvem_cturbo import register_nuvem_cturbo
     register_nuvem_cturbo(app)
     try:
+        from sala_cripto import register_sala_cripto
+        register_sala_cripto(app)
+    except Exception as _eS:
+        print("sala_cripto falhou:", _eS, flush=True)
+    try:
         from nuvem_mente import register_nuvem_mente
         register_nuvem_mente(app)
     except Exception as _eM:
