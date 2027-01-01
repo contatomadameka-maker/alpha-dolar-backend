@@ -221,11 +221,13 @@ class NuvemSalaVol(object):
             u['fase'] = 'Já segui esse sinal · aguardando o próximo'
             self.salva(conta, u)
             return
-        cod = sig.get('cod'); mkt = cod if cod in NOME else None
+        mkt = sig.get('cod') or None
         if not mkt:
-            u['fase'] = 'Sinal em ativo sem mercado na Trust'
+            u['fase'] = 'Sinal sem mercado definido'
             self.salva(conta, u)
             return
+        if sig.get('nome'):
+            NOME[mkt] = sig['nome']   # usa o nome bonito que a sala descobriu
         u['ult_sig'] = sigt
         self.salva(conta, u)
         self.abre(conta, c, u, mkt, sig['dir'], int(sig.get('conf') or 0), str(sig.get('motivo') or ''), val)

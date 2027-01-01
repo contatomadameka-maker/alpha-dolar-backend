@@ -67,7 +67,7 @@ FERRAMENTA = {
     'name': 'sinal',
     'description': 'Sinal de trade a partir das series.',
     'input_schema': {'type': 'object', 'properties': {
-        'ativo': {'type': 'string', 'description': 'R_100, R_75 ou R_25'},
+        'ativo': {'type': 'string', 'description': 'o código exato do índice escolhido, entre os fornecidos'},
         'direcao': {'type': 'string', 'enum': ['UP', 'DOWN', 'WAIT']},
         'confianca': {'type': 'integer'},
         'motivo': {'type': 'string'},
@@ -75,12 +75,12 @@ FERRAMENTA = {
 }
 
 
-def _ia(series):
+def _ia(series, mercados):
     key = os.environ.get('ANTHROPIC_API_KEY', '').strip().strip('"').strip("'").strip()
     if not key:
         return None, 'ANTHROPIC_API_KEY ausente'
     linhas = []
-    for cod, nome in ATIVOS:
+    for cod, nome in mercados:
         s = series.get(cod) or []
         if len(s) >= 6:
             linhas.append('%s (%s): %s' % (cod, nome, ', '.join('%.4f' % v for v in s[-24:])))
@@ -151,6 +151,33 @@ class SalaVol(object):
             log('conta da casa descoberta automaticamente:', cid)
         return cid
 
+    @staticmethod
+    def _code(x):
+        return x.get('symbol') or x.get('underlying_symbol') or x.get('symbol_code') or x.get('code') or x.get('id')
+
+    def _mercados(self, c):
+        """Descobre ate 3 indices de volatilidade ABERTOS na Trust (qualquer nomenclatura)."""
+        if getattr(self, '_mk_cache', None):
+            return self._mk_cache
+        asr = c.req({'active_symbols': 'full'}, 14)
+        syms = asr.get('active_symbols') or []
+        synth = [x for x in syms if x.get('market') == 'synthetic_index' and x.get('exchange_is_open') and self._code(x)]
+
+        def score(x):
+            d = (x.get('display_name') or '').lower()
+            sub = (x.get('submarket') or '').lower()
+            vol = ('volatil' in d) or ('random_index' in sub) or d.startswith('volatility')
+            ruim = any(k in d for k in ('boom', 'crash', 'jump', 'step', 'daily')) or any(k in sub for k in ('crash', 'boom', 'jump', 'step'))
+            return (2 if vol else 0) - (3 if ruim else 0)
+
+        synth.sort(key=score, reverse=True)
+        bons = [x for x in synth if score(x) > 0] or synth
+        mk = [(self._code(x), x.get('display_name') or self._code(x)) for x in bons[:3]]
+        if mk:
+            self._mk_cache = mk
+            log('indices da sala descobertos:', mk)
+        return mk
+
     def _casa(self):
         tok = os.environ.get('SALA_TRUST_TOKEN', '').strip()
         if not tok:
@@ -193,14 +220,30 @@ class SalaVol(object):
             self.kv.jset(P + 'atual', {'t': int(time.time()), 'dir': 'WAIT', 'conf': 0, 'publicado': False,
                                        'motivo': msg, 'avaliado': True}, ex=CICLO * 3)
             return
+        try:
+            mercados = self._mercados(c)
+        except PermissionError:
+            self._c = None
+            self.kv.jset(P + 'atual', {'t': int(time.time()), 'dir': 'WAIT', 'conf': 0, 'publicado': False,
+                                       'motivo': ('Token recusado pela Trust (401/403). Tente o token de login (ory_at_) '
+                                                  'de uma conta demo em SALA_TRUST_TOKEN.'), 'avaliado': True}, ex=CICLO * 3)
+            return
+        except Exception as e:
+            self.kv.jset(P + 'atual', {'t': int(time.time()), 'dir': 'WAIT', 'conf': 0, 'publicado': False,
+                                       'motivo': 'Conectei, mas falhei ao listar os mercados: %s' % str(e)[:120], 'avaliado': True}, ex=CICLO * 3)
+            return
+        if not mercados:
+            self.kv.jset(P + 'atual', {'t': int(time.time()), 'dir': 'WAIT', 'conf': 0, 'publicado': False,
+                                       'motivo': 'Não encontrei índices de volatilidade abertos na Trust agora.', 'avaliado': True}, ex=CICLO * 3)
+            return
+        nome_map = dict(mercados)
         series, precoAgora, erro = {}, {}, None
-        for cod, _nome in ATIVOS:
+        for cod, _nome in mercados:
             try:
                 s = _hist(c, cod, 40)
             except PermissionError:
                 self._c = None
-                erro = ('Token recusado pela Trust no passo do OTP (401/403). Esse token de API pode não '
-                        'valer pro fluxo de ticks — tente o token de login (ory_at_) de uma conta demo em SALA_TRUST_TOKEN.')
+                erro = 'Token recusado pela Trust no passo do OTP (401/403).'
                 log('token recusado (OTP)')
                 break
             except Exception as e:
@@ -212,7 +255,7 @@ class SalaVol(object):
                 precoAgora[cod] = s[-1]
         if not series:
             self.kv.jset(P + 'atual', {'t': int(time.time()), 'dir': 'WAIT', 'conf': 0, 'publicado': False,
-                                       'motivo': erro or 'Conectei no token, mas ainda não recebi os ticks dos índices — tentando de novo...',
+                                       'motivo': erro or ('Achei os índices %s, mas ainda não recebi os ticks deles — tentando.' % ', '.join(c0 for c0, _ in mercados)),
                                        'avaliado': True}, ex=CICLO * 3)
             return
         # 1) avalia o sinal anterior
@@ -239,7 +282,7 @@ class SalaVol(object):
                 ant['avaliado'] = True
                 self.kv.jset(P + 'atual', ant, ex=CICLO * 3)
         # 2) gera novo sinal
-        dec, err = _ia(series)
+        dec, err = _ia(series, mercados)
         if err or not dec:
             log('sem sinal', err)
             self.kv.jset(P + 'atual', {'t': int(time.time()), 'dir': 'WAIT', 'conf': 0, 'publicado': False,
@@ -248,7 +291,7 @@ class SalaVol(object):
                                        'avaliado': True}, ex=CICLO * 3)
             return
         cod = dec.get('ativo') if dec.get('ativo') in series else list(series.keys())[0]
-        nome = NOME.get(cod, cod)
+        nome = nome_map.get(cod, cod)
         direc = str(dec.get('direcao') or 'WAIT').upper()
         conf = int(max(0, min(100, dec.get('confianca') or 0)))
         motivo = str(dec.get('motivo') or '')[:400]
