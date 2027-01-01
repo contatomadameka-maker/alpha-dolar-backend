@@ -4622,6 +4622,11 @@ try:
     try:
         from sala_cripto import register_sala_cripto
         register_sala_cripto(app)
+        try:
+            from nuvem_salacripto import register_nuvem_salacripto
+            register_nuvem_salacripto(app)
+        except Exception as _e_rsc:
+            print('[RoboSala] registro falhou:', _e_rsc)
     except Exception as _eS:
         print("sala_cripto falhou:", _eS, flush=True)
     try:
