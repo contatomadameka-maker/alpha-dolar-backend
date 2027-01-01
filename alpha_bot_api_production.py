@@ -4623,6 +4623,16 @@ try:
         from sala_cripto import register_sala_cripto
         register_sala_cripto(app)
         try:
+            from sala_vol import register_sala_vol
+            register_sala_vol(app)
+        except Exception as _e_sv:
+            print('[SalaVol] registro falhou:', _e_sv)
+        try:
+            from nuvem_salavol import register_nuvem_salavol
+            register_nuvem_salavol(app)
+        except Exception as _e_nv:
+            print('[RoboVol] registro falhou:', _e_nv)
+        try:
             from nuvem_salacripto import register_nuvem_salacripto
             register_nuvem_salacripto(app)
         except Exception as _e_rsc:
