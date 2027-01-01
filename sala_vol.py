@@ -193,21 +193,27 @@ class SalaVol(object):
             self.kv.jset(P + 'atual', {'t': int(time.time()), 'dir': 'WAIT', 'conf': 0, 'publicado': False,
                                        'motivo': msg, 'avaliado': True}, ex=CICLO * 3)
             return
-        series, precoAgora = {}, {}
+        series, precoAgora, erro = {}, {}, None
         for cod, _nome in ATIVOS:
             try:
                 s = _hist(c, cod, 40)
             except PermissionError:
                 self._c = None
-                log('token da casa expirou')
-                return
+                erro = ('Token recusado pela Trust no passo do OTP (401/403). Esse token de API pode não '
+                        'valer pro fluxo de ticks — tente o token de login (ory_at_) de uma conta demo em SALA_TRUST_TOKEN.')
+                log('token recusado (OTP)')
+                break
             except Exception as e:
+                erro = 'Conectei mas falhei ao ler ticks de %s: %s' % (cod, str(e)[:100])
                 log('hist', cod, e)
                 s = []
             if s:
                 series[cod] = s
                 precoAgora[cod] = s[-1]
         if not series:
+            self.kv.jset(P + 'atual', {'t': int(time.time()), 'dir': 'WAIT', 'conf': 0, 'publicado': False,
+                                       'motivo': erro or 'Conectei no token, mas ainda não recebi os ticks dos índices — tentando de novo...',
+                                       'avaliado': True}, ex=CICLO * 3)
             return
         # 1) avalia o sinal anterior
         ant = self.kv.jget(P + 'atual')
