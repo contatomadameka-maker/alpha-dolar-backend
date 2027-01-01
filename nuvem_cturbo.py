@@ -22,13 +22,15 @@ VERSAO = 'NUVEM-CTURBO-V1'
 P = 'nuvem_cturbo:'
 K_LISTA, K_LIDER = P + 'lista', P + 'lider'
 BRT = timezone(timedelta(hours=-3))
-MERC = ['LADDER100', 'LADDER200', 'FLOW100', 'FLOW50', 'SPIKE500', 'SPIKE100', 'DIVE100', 'DIVE500', 'IMPULSE100', 'IMPULSE25', 'BULLRUN', 'BREAKOUT100']
+MERC = ['cryETHUSD', 'BTCUSD-SIM', 'XAUUSD-SIM', 'EURUSD-SIM', 'FLOW100_1S', 'SPIKE500', 'DIVE500', 'LADDER100', 'LADDER200', 'FLOW100', 'IMPULSE100', 'BREAKOUT100']
 NOME = {'LADDER100': 'Ladder 100', 'LADDER200': 'Ladder 200', 'LADDER300': 'Ladder 300', 'LADDER400': 'Ladder 400', 'LADDER500': 'Ladder 500',
         'FLOW10': 'Flow 10', 'FLOW25': 'Flow 25', 'FLOW50': 'Flow 50', 'FLOW75': 'Flow 75', 'FLOW100': 'Flow 100',
         'SPIKE50': 'Spike 50', 'SPIKE100': 'Spike 100', 'SPIKE200': 'Spike 200', 'SPIKE300': 'Spike 300', 'SPIKE500': 'Spike 500', 'SPIKE1000': 'Spike 1000',
         'DIVE50': 'Dive 50', 'DIVE100': 'Dive 100', 'DIVE200': 'Dive 200', 'DIVE500': 'Dive 500', 'DIVE1000': 'Dive 1000',
         'IMPULSE10': 'Impulse 10', 'IMPULSE25': 'Impulse 25', 'IMPULSE50': 'Impulse 50', 'IMPULSE100': 'Impulse 100',
-        'BULLRUN': 'Bull Run', 'BEARRUN': 'Bear Run', 'BREAKOUT100': 'Breakout 100'}
+        'BULLRUN': 'Bull Run', 'BEARRUN': 'Bear Run', 'BREAKOUT100': 'Breakout 100',
+        'FLOW100_1S': 'Flow 100 (1s)', 'FLOW30_1S': 'Flow 30 (1s)', 'FLOW50_1S': 'Flow 50 (1s)',
+        'cryETHUSD': 'Ethereum', 'cryBTCUSD': 'Bitcoin', 'BTCUSD-SIM': 'Bitcoin 24h', 'XAUUSD-SIM': 'Ouro 24h', 'EURUSD-SIM': 'Euro 24h'}
 TAXAS = (0.01, 0.02, 0.03, 0.04, 0.05)
 GALES = (0, 1.5, 2, 2.2)
 NIVEL_PLANO = 2
@@ -484,7 +486,7 @@ def register_nuvem_cturbo(app):
         ne = int(num(cf.get('ne'), 2, 1, 3))
         ne = min(ne, len(ents))
         mult = int(num(cf.get('mult'), 50, 10, 1000))
-        mk = cf.get('mk') if cf.get('mk') in MERC else 'LADDER100'
+        mk = cf.get('mk') if cf.get('mk') in MERC else 'cryETHUSD'
         pool = [m for m in (cf.get('pool') or []) if m in MERC]
         auto_mk = bool(cf.get('auto_mk'))
         total = sum(e['st'] for e in ents[:ne])
