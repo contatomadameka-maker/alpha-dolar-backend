@@ -572,16 +572,26 @@ def register_nuvem_cturbo(app):
                 alvo = _code(x); break
         out['alvo'] = alvo
         if alvo:
+            av = []
             try:
                 cf = c.req({'contracts_for': alvo, 'currency': moeda}, 10)
                 av = (cf.get('contracts_for') or {}).get('available') or []
-                out['contract_types_alvo'] = sorted(set(x.get('contract_type') for x in av)) if av else cf
+                out['contract_types_alvo'] = sorted(set(x.get('contract_type') for x in av))
+                mult = [x for x in av if x.get('contract_type') in ('MULTUP', 'MULTDOWN')]
+                out['mult_info'] = [{k: x.get(k) for k in ('contract_type', 'multiplier_range', 'multiplier', 'cancellation_range', 'min_contract_duration')} for x in mult[:4]]
             except Exception as e:
                 out['contracts_for_err'] = str(e)[:200]
-            try:
-                out['proposal_ACCU_alvo'] = c.req({'proposal': 1, 'contract_type': 'ACCU', 'amount': 1, 'basis': 'stake', 'currency': moeda, 'growth_rate': 0.03, 'underlying_symbol': alvo}, 10)
-            except Exception as e:
-                out['proposal_ACCU_alvo_err'] = str(e)[:200]
+            for mv in (100, 50, 30, 200, 400, 20, 10):
+                try:
+                    pr = c.req({'proposal': 1, 'contract_type': 'MULTUP', 'amount': 1, 'basis': 'stake', 'currency': moeda, 'multiplier': mv, 'underlying_symbol': alvo}, 10)
+                    if pr.get('proposal'):
+                        out['proposal_MULTUP_ok_mult'] = mv
+                        out['proposal_MULTUP'] = pr
+                        break
+                    else:
+                        out['proposal_MULTUP_%d_err' % mv] = (pr.get('error') or {}).get('message', '')[:160]
+                except Exception as e:
+                    out['proposal_MULTUP_%d_exc' % mv] = str(e)[:120]
         try:
             c.fecha()
         except Exception:
