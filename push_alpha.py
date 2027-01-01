@@ -51,6 +51,7 @@ ROBOS = [
     ('nuvem_espectro', 'NuvemEspectro', 'espectro', 'Alpha Espectro', '/bot-espectro.html'),   # PUSH-ESPECTRO-V1
     ('nuvem_alphadegrau', 'NuvemAlphaDegrau', 'alphadegrau', 'Alpha Degrau', '/bot-degrau.html'),   # PUSH-ALPHADEGRAU-V1
     ('nuvem_ponte', 'NuvemPonte', 'ponte', 'Alpha Ponte', '/bot-ponte.html'),   # PUSH-PONTE-V1
+    ('nuvem_cturbo', 'NuvemTurbo', 'cturbo', 'Cripto Turbo', '/cripto-turbo.html'),   # PUSH-CTURBO-V1
 ]
 SALA_URL = '/bot-sinais-vip.html'
 ACADEMY_HASH = 'ab64cca42536009e77c94ef47dc009efa1b7db8623a161db1e141b62b1ec7d25'   # ACADEMY-PUSH-V1: codigo da chave da Alpha Academy (a chave fica so no site)
@@ -619,6 +620,10 @@ def register_push(app):
                 return jsonify({'ok': False, 'erro': 'sua sessão na Deriv expirou: entre de novo'}), 401
             except Exception as e:
                 return jsonify({'ok': False, 'erro': 'Deriv não respondeu (%s)' % str(e)[:60]}), 502
+        for _x in (d.get('contas_extra') or [])[:10]:   # PUSH-CTURBO-V1: contas de outras corretoras (ex.: Trust)
+            _x = str(_x).strip()
+            if _x and _x not in contas:
+                contas.append(_x)
         i = sid(ep)
         reg = {'sub': {'endpoint': ep, 'keys': {'p256dh': str(keys['p256dh']), 'auth': str(keys['auth'])}},
                'contas': contas[:20], 'top': top, 'lang': 'es' if str(d.get('lang') or '').startswith('es') else 'pt',
