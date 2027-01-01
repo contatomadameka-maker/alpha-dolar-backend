@@ -553,31 +553,35 @@ def register_nuvem_cturbo(app):
         moeda = info.get('moeda') or 'USD'
         mk = d.get('mk') or '1HZ100V'
         c = Conexao(str(d['token']).strip(), str(d['conta']))
-        out = {'ok': True, 'mk_testado': mk}
+        out = {'ok': True}
+        def _code(x):
+            return x.get('symbol') or x.get('underlying_symbol') or x.get('symbol_code') or x.get('code') or x.get('id')
+        syms = []
         try:
-            asr = c.req({'active_symbols': 'brief', 'product_type': 'basic'}, 10)
-            syms = asr.get('active_symbols') or asr.get('error') or []
-            if isinstance(syms, list):
-                out['active_symbols_n'] = len(syms)
-                out['amostra'] = [{'s': x.get('symbol'), 'd': x.get('display_name'), 'm': x.get('market'), 'sub': x.get('submarket'), 'aberto': x.get('exchange_is_open')} for x in syms[:80]]
-            else:
-                out['active_symbols_raw'] = asr
+            asr = c.req({'active_symbols': 'full'}, 12)
+            syms = asr.get('active_symbols') or []
+            out['n'] = len(syms)
+            out['amostra_raw'] = syms[:2]
+            synth = [x for x in syms if x.get('market') == 'synthetic_index' and x.get('exchange_is_open')]
+            out['synth_abertos'] = [{'s': _code(x), 'd': x.get('display_name'), 'sub': x.get('submarket')} for x in synth[:45]]
         except Exception as e:
             out['active_symbols_err'] = str(e)[:200]
-        try:
-            out['proposal_underlying'] = c.req({'proposal': 1, 'contract_type': 'ACCU', 'amount': 1, 'basis': 'stake', 'currency': moeda, 'growth_rate': 0.03, 'underlying_symbol': mk}, 10)
-        except Exception as e:
-            out['proposal_underlying_err'] = str(e)[:200]
-        try:
-            out['proposal_symbol'] = c.req({'proposal': 1, 'contract_type': 'ACCU', 'amount': 1, 'basis': 'stake', 'currency': moeda, 'growth_rate': 0.03, 'symbol': mk}, 10)
-        except Exception as e:
-            out['proposal_symbol_err'] = str(e)[:200]
-        try:
-            cf = c.req({'contracts_for': mk, 'currency': moeda}, 10)
-            av = (cf.get('contracts_for') or {}).get('available') or []
-            out['contract_types'] = sorted(set(x.get('contract_type') for x in av)) if av else cf
-        except Exception as e:
-            out['contracts_for_err'] = str(e)[:200]
+        alvo = None
+        for x in syms:
+            if x.get('market') == 'synthetic_index' and x.get('exchange_is_open') and _code(x):
+                alvo = _code(x); break
+        out['alvo'] = alvo
+        if alvo:
+            try:
+                cf = c.req({'contracts_for': alvo, 'currency': moeda}, 10)
+                av = (cf.get('contracts_for') or {}).get('available') or []
+                out['contract_types_alvo'] = sorted(set(x.get('contract_type') for x in av)) if av else cf
+            except Exception as e:
+                out['contracts_for_err'] = str(e)[:200]
+            try:
+                out['proposal_ACCU_alvo'] = c.req({'proposal': 1, 'contract_type': 'ACCU', 'amount': 1, 'basis': 'stake', 'currency': moeda, 'growth_rate': 0.03, 'underlying_symbol': alvo}, 10)
+            except Exception as e:
+                out['proposal_ACCU_alvo_err'] = str(e)[:200]
         try:
             c.fecha()
         except Exception:
