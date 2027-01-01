@@ -117,16 +117,30 @@ class SalaVol(object):
         self.pid = None
         self._c = None
 
+    def _start_loop(self):
+        self._gen = getattr(self, '_gen', 0) + 1
+        self._hb = time.time()
+        g = self._gen
+        self._th = threading.Thread(target=self.loop, args=(g,), daemon=True)
+        self._th.start()
+
     def garante(self):
-        if self.pid == os.getpid():
+        meu = os.getpid()
+        if self.pid != meu:
+            self.pid = meu
+            self.eu = '%d-%s' % (meu, uuid.uuid4().hex[:6])
+            try:
+                self.kv.set(K_LIDER, self.eu, ex=CICLO + 15)   # assume a liderança ao (re)subir
+            except Exception:
+                pass
+            self._start_loop()
             return
-        self.pid = os.getpid()
-        self.eu = '%d-%s' % (os.getpid(), uuid.uuid4().hex[:6])
-        try:
-            self.kv.set(K_LIDER, self.eu, ex=CICLO + 15)   # assume a liderança ao (re)subir
-        except Exception:
-            pass
-        threading.Thread(target=self.loop, daemon=True).start()
+        # mesmo processo: reinicia a thread se ela morreu ou travou (auto-cura)
+        th = getattr(self, '_th', None)
+        hb = getattr(self, '_hb', 0)
+        if th is None or not th.is_alive() or (time.time() - hb) > (CICLO * 3 + 30):
+            log('worker travado/morto — reiniciando a thread da sala')
+            self._start_loop()
 
     def lider(self):
         v = self.kv.get(K_LIDER)
@@ -200,8 +214,9 @@ class SalaVol(object):
                 'prox': self.kv.get(P + 'prox') or 0, 'ciclo': CICLO, 'versao': VERSAO,
                 'fonte_ok': bool(os.environ.get('SALA_TRUST_TOKEN'))}
 
-    def loop(self):
-        while self.pid == os.getpid():
+    def loop(self, g=0):
+        while self.pid == os.getpid() and getattr(self, '_gen', 0) == g:
+            self._hb = time.time()
             try:
                 if not self.lider():
                     time.sleep(5)
@@ -213,7 +228,11 @@ class SalaVol(object):
                 self.kv.set(P + 'prox', int(time.time()) + CICLO, ex=CICLO + 30)
             except Exception:
                 pass
-            time.sleep(CICLO)
+            for _ in range(int(CICLO)):   # dorme em pedaços, mantendo o heartbeat vivo
+                if self.pid != os.getpid() or getattr(self, '_gen', 0) != g:
+                    return
+                self._hb = time.time()
+                time.sleep(1)
 
     def tick(self):
         c = self._casa()

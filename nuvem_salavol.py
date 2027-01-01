@@ -74,16 +74,30 @@ class NuvemSalaVol(object):
         self.lock = threading.Lock()
         self._mr = {}
 
+    def _start_vigia(self):
+        self._vgen = getattr(self, '_vgen', 0) + 1
+        self._vhb = time.time()
+        g = self._vgen
+        self._vth = threading.Thread(target=self.vigia, args=(g,), daemon=True)
+        self._vth.start()
+
     def garante(self):
-        if self.pid == os.getpid():
+        meu = os.getpid()
+        if self.pid != meu:
+            with self.lock:
+                if self.pid == meu:
+                    return
+                self.pid = meu
+                self.eu = '%d-%s' % (meu, uuid.uuid4().hex[:6])
+                self.trab = {}
+                self._start_vigia()
             return
-        with self.lock:
-            if self.pid == os.getpid():
-                return
-            self.pid = os.getpid()
-            self.eu = '%d-%s' % (os.getpid(), uuid.uuid4().hex[:6])
-            self.trab = {}
-            threading.Thread(target=self.vigia, daemon=True).start()
+        # mesmo processo: reinicia o vigia se morreu/travou (auto-cura)
+        vth = getattr(self, '_vth', None)
+        vhb = getattr(self, '_vhb', 0)
+        if vth is None or not vth.is_alive() or (time.time() - vhb) > 60:
+            with self.lock:
+                self._start_vigia()
 
     def cfg(self, conta):
         return self.kv.jget(P + 'u:' + conta) or {}
@@ -125,8 +139,9 @@ class NuvemSalaVol(object):
             self.lider = False
         return self.lider
 
-    def vigia(self):
-        while self.pid == os.getpid():
+    def vigia(self, g=0):
+        while self.pid == os.getpid() and getattr(self, '_vgen', 0) == g:
+            self._vhb = time.time()
             try:
                 if self.sou_lider():
                     for conta in self.lista():
