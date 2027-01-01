@@ -428,6 +428,9 @@ class NuvemMente(object):
         pr_ = p.get('profit')
         if pr_ is not None:
             R['m'] = round(1 + float(pr_) / (R['st'] or 1), 3)
+            R['pl'] = r2(float(pr_))   # lucro/prejuízo AO VIVO
+        elif p.get('bid_price') is not None:
+            R['pl'] = r2(float(p.get('bid_price') or 0) - bp)
         if R['m'] > R.get('mx', 1) + 1e-6:
             R['mx'] = R['m']
         # atualiza a serie ao vivo com o spot (pro grafico mexer)
