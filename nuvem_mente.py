@@ -327,6 +327,7 @@ class NuvemMente(object):
         u['ranking'] = rank
         u['serie'] = [round(v, 6) for v in serie[-42:]]
         cmin = int(num(u.get('cmin'), 60, 0, 100))
+        self.salva(conta, u)   # garante ia/ranking/serie persistidos antes de abrir
         if direc in ('UP', 'DOWN') and conf >= cmin:
             self.abre(conta, c, u, mk, direc, conf, motivo)
         else:
