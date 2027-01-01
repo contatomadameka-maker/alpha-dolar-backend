@@ -4616,6 +4616,9 @@ except Exception as _e_nacu:
 try:
     from nuvem_turbo import register_nuvem_turbo
     register_nuvem_turbo(app)
+
+    from nuvem_cturbo import register_nuvem_cturbo
+    register_nuvem_cturbo(app)
 except Exception as _e_ntur:
     print('[Nuvem Turbo] nao registrou:', _e_ntur)
 
