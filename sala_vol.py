@@ -26,9 +26,9 @@ try:
 except Exception:   # pragma: no cover
     from backend.nuvem_digitos import KV, log as _log   # noqa
 try:
-    from nuvem_ctrust import Conexao
+    from nuvem_ctrust import Conexao, contas_do_token
 except Exception:   # pragma: no cover
-    from backend.nuvem_ctrust import Conexao   # noqa
+    from backend.nuvem_ctrust import Conexao, contas_do_token   # noqa
 try:
     from nuvem_mente import _hist
 except Exception:   # pragma: no cover
@@ -133,10 +133,30 @@ class SalaVol(object):
             return self.kv.setnx(K_LIDER, self.eu, CICLO * 2 + 30)
         return False
 
+    def _descobre_conta(self, tok):
+        """Acha a conta demo a partir do token (quando SALA_TRUST_CONTA nao foi dado)."""
+        if getattr(self, '_conta_cache', None) and self._conta_cache[0] == tok:
+            return self._conta_cache[1]
+        try:
+            acs = contas_do_token(tok) or []
+        except Exception as e:
+            log('descobre conta', e)
+            return ''
+        demo = [a for a in acs if str(a.get('account_type', '')).lower() == 'demo'
+                or str(a.get('account_id', '')).upper().startswith(('DOT', 'VRTC'))]
+        escolha = demo or acs
+        cid = str(escolha[0].get('account_id') or '') if escolha else ''
+        if cid:
+            self._conta_cache = (tok, cid)
+            log('conta da casa descoberta automaticamente:', cid)
+        return cid
+
     def _casa(self):
         tok = os.environ.get('SALA_TRUST_TOKEN', '').strip()
-        conta = os.environ.get('SALA_TRUST_CONTA', '').strip()
-        if not tok or not conta:
+        if not tok:
+            return None
+        conta = os.environ.get('SALA_TRUST_CONTA', '').strip() or self._descobre_conta(tok)
+        if not conta:
             return None
         if self._c is None or self._c.tok != tok or self._c.conta != conta:
             self._c = Conexao(tok, conta)
@@ -147,7 +167,7 @@ class SalaVol(object):
                 'hist': self.kv.jget(P + 'hist', []) or [],
                 'placar': self.kv.jget(P + 'placar') or {'n': 0, 'acertos': 0},
                 'prox': self.kv.get(P + 'prox') or 0, 'ciclo': CICLO, 'versao': VERSAO,
-                'fonte_ok': bool(os.environ.get('SALA_TRUST_TOKEN') and os.environ.get('SALA_TRUST_CONTA'))}
+                'fonte_ok': bool(os.environ.get('SALA_TRUST_TOKEN'))}
 
     def loop(self):
         while self.pid == os.getpid():
@@ -167,9 +187,11 @@ class SalaVol(object):
     def tick(self):
         c = self._casa()
         if c is None:
+            tem_tok = bool(os.environ.get('SALA_TRUST_TOKEN', '').strip())
+            msg = ('Token lido, mas não encontrei uma conta demo nele — confira se o token tem uma conta demo.'
+                   if tem_tok else 'Sala aguardando o token da casa (SALA_TRUST_TOKEN no Render).')
             self.kv.jset(P + 'atual', {'t': int(time.time()), 'dir': 'WAIT', 'conf': 0, 'publicado': False,
-                                       'motivo': 'Sala aguardando o token da casa (SALA_TRUST_TOKEN/SALA_TRUST_CONTA).',
-                                       'avaliado': True}, ex=CICLO * 3)
+                                       'motivo': msg, 'avaliado': True}, ex=CICLO * 3)
             return
         series, precoAgora = {}, {}
         for cod, _nome in ATIVOS:
