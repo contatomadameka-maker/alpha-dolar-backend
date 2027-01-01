@@ -368,7 +368,7 @@ class NuvemMente(object):
         b = r.get('buy') or {}
         rd = int(ss.get('rds') or 0) + 1
         R = {'fase': 'on', 'rd': rd, 'aberta': True, 't0': time.time(), 'mk': mkt, 'dir': direc, 'mult': mv,
-             'm': 1.0, 'mx': 1.0, 'alvo': alvo, 'conf': conf,
+             'm': 1.0, 'mx': 1.0, 'alvo': alvo, 'conf': conf, 'tmax': int(num(u.get('tmax'), 180, 30, 1800)),
              'cid': str(b.get('contract_id')), 'st': float(b.get('buy_price') or val), 'pl': None, 'spot': None}
         u = self.cfg(conta)
         u['rod'] = R
@@ -404,6 +404,14 @@ class NuvemMente(object):
         bp = float(p.get('buy_price') or R['st']) or R['st']
         if p.get('current_spot') is not None:
             R['spot'] = float(p['current_spot'])
+        aberto_ainda = not (p.get('is_sold') or p.get('status') in ('won', 'lost', 'sold'))
+        if aberto_ainda and not R.get('_vendeu') and (time.time() - float(R.get('t0') or time.time())) > float(R.get('tmax') or 180):
+            try:
+                c.req({'sell': int(R['cid']), 'price': 0}, 6)
+                R['_vendeu'] = True
+                self.op_log(conta, {'t': int(time.time()), 'aviso': '⏱ Tempo limite: a IA fechou a operação (não bateu o alvo) e vai reanalisar.'})
+            except Exception as e:
+                log('sell tempo', conta[-3:], e)
         vend = p.get('is_sold') or p.get('status') in ('won', 'lost', 'sold')
         if vend:
             try:
@@ -522,7 +530,7 @@ def register_nuvem_mente(app):
                   'mercados': mercados, 'valor': val, 'alvo': r2(num(cf.get('alvo'), 2.0, 1.1, 100)),
                   'stop': stop, 'meta': r2(num(cf.get('meta'), 0, 0, 1000000)), 'freio': int(num(cf.get('freio'), 3, 0, 20)),
                   'mult': int(num(cf.get('mult'), 100, 10, 1000)), 'cmin': int(num(cf.get('cmin'), 60, 0, 100)),
-                  'esp': num(cf.get('esp'), 4, 4, 60), 'sess': sess_nova(), 'rod': None, 'ia': {}, 'ranking': [], 'serie': [],
+                  'esp': num(cf.get('esp'), 4, 4, 60), 'tmax': int(num(cf.get('tmax'), 180, 30, 1800)), 'sess': sess_nova(), 'rod': None, 'ia': {}, 'ranking': [], 'serie': [],
                   'prox': time.time() + 1, 'fase': 'Ligado · a IA vai analisar em instantes', 'v': VERSAO})
         nv.salva(conta, u)
         nv.liga(conta, True)
