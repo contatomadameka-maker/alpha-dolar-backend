@@ -242,6 +242,10 @@ class SalaVol(object):
         dec, err = _ia(series)
         if err or not dec:
             log('sem sinal', err)
+            self.kv.jset(P + 'atual', {'t': int(time.time()), 'dir': 'WAIT', 'conf': 0, 'publicado': False,
+                                       'motivo': ('Ticks lidos OK (%d índices). Mas a IA falhou: %s' % (len(series), err))
+                                       if err else 'Ticks lidos OK, mas a IA não respondeu — tentando de novo.',
+                                       'avaliado': True}, ex=CICLO * 3)
             return
         cod = dec.get('ativo') if dec.get('ativo') in series else list(series.keys())[0]
         nome = NOME.get(cod, cod)
