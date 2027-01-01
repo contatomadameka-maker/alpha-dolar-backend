@@ -95,7 +95,7 @@ FERRAMENTA = {
 
 def _ia_decide(series, markets):
     """series: {mk: [precos...]}. Retorna (dict, erro)."""
-    key = os.environ.get('ANTHROPIC_API_KEY', '')
+    key = os.environ.get('ANTHROPIC_API_KEY', '').strip().strip('"').strip("'").strip()
     if not key:
         return None, 'ANTHROPIC_API_KEY ausente no servidor'
     linhas = []
