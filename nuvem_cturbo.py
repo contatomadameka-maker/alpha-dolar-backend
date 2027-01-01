@@ -544,5 +544,47 @@ def register_nuvem_cturbo(app):
             out.append({'conta': conta[:3] + '…' + conta[-3:], 'tipo': u.get('tipo'), 'ligado': nv.ligado(conta), 'parado': u.get('parado'), 'pl': ss.get('pl'), 'rds': ss.get('rds'), 'w': ss.get('w'), 'l': ss.get('l')})
         return jsonify({'ok': True, 'versao': VERSAO, 'lider': nv.lider, 'pessoas': out})
 
+    @app.route('/api/nuvem-cturbo/diag', methods=['POST'])
+    def _ncturbo_diag():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        moeda = info.get('moeda') or 'USD'
+        mk = d.get('mk') or '1HZ100V'
+        c = Conexao(str(d['token']).strip(), str(d['conta']))
+        out = {'ok': True, 'mk_testado': mk}
+        try:
+            asr = c.req({'active_symbols': 'brief', 'product_type': 'basic'}, 10)
+            syms = asr.get('active_symbols') or asr.get('error') or []
+            if isinstance(syms, list):
+                out['active_symbols_n'] = len(syms)
+                out['amostra'] = [{'s': x.get('symbol'), 'd': x.get('display_name'), 'm': x.get('market'), 'sub': x.get('submarket'), 'aberto': x.get('exchange_is_open')} for x in syms[:80]]
+            else:
+                out['active_symbols_raw'] = asr
+        except Exception as e:
+            out['active_symbols_err'] = str(e)[:200]
+        try:
+            out['proposal_underlying'] = c.req({'proposal': 1, 'contract_type': 'ACCU', 'amount': 1, 'basis': 'stake', 'currency': moeda, 'growth_rate': 0.03, 'underlying_symbol': mk}, 10)
+        except Exception as e:
+            out['proposal_underlying_err'] = str(e)[:200]
+        try:
+            out['proposal_symbol'] = c.req({'proposal': 1, 'contract_type': 'ACCU', 'amount': 1, 'basis': 'stake', 'currency': moeda, 'growth_rate': 0.03, 'symbol': mk}, 10)
+        except Exception as e:
+            out['proposal_symbol_err'] = str(e)[:200]
+        try:
+            cf = c.req({'contracts_for': mk, 'currency': moeda}, 10)
+            av = (cf.get('contracts_for') or {}).get('available') or []
+            out['contract_types'] = sorted(set(x.get('contract_type') for x in av)) if av else cf
+        except Exception as e:
+            out['contracts_for_err'] = str(e)[:200]
+        try:
+            c.fecha()
+        except Exception:
+            pass
+        r = jsonify(out)
+        r.headers['Cache-Control'] = 'no-store'
+        return r
+
     log('%s registrada' % VERSAO)
     return nv
