@@ -632,5 +632,48 @@ def register_nuvem_cturbo(app):
         r.headers['Cache-Control'] = 'no-store'
         return r
 
+    @app.route('/api/nuvem-cturbo/explorar', methods=['POST'])
+    def _ncturbo_explorar():
+        d = request.get_json(silent=True) or {}
+        info, err = dono(d)
+        if err:
+            return jsonify({'ok': False, 'erro': err}), 403
+        moeda = info.get('moeda') or 'USD'
+        c = Conexao(str(d['token']).strip(), str(d['conta']))
+        def _code(x):
+            return x.get('symbol') or x.get('underlying_symbol') or x.get('symbol_code') or x.get('code') or x.get('id')
+        out = {'ok': True, 'mercados': {}, 'contratos_por_mercado': {}}
+        try:
+            asr = c.req({'active_symbols': 'full'}, 14)
+            syms = asr.get('active_symbols') or []
+            out['total'] = len(syms)
+            grp = {}
+            for x in syms:
+                grp.setdefault(x.get('market') or '?', []).append(x)
+            for mk, xs in grp.items():
+                abertos = [x for x in xs if x.get('exchange_is_open')]
+                out['mercados'][mk] = {
+                    'n': len(xs), 'abertos': len(abertos),
+                    'subs': sorted(set(str(x.get('submarket') or '') for x in xs)),
+                    'amostra': [{'s': _code(x), 'd': x.get('display_name'), 'sub': x.get('submarket'), 'open': bool(x.get('exchange_is_open'))} for x in xs[:20]],
+                }
+                alvo = (abertos[0] if abertos else (xs[0] if xs else None))
+                if alvo and _code(alvo):
+                    try:
+                        cf = c.req({'contracts_for': _code(alvo), 'currency': moeda}, 10)
+                        av = (cf.get('contracts_for') or {}).get('available') or []
+                        out['contratos_por_mercado'][mk] = {'simbolo': _code(alvo), 'tipos': sorted(set(y.get('contract_type') for y in av))}
+                    except Exception as e:
+                        out['contratos_por_mercado'][mk] = {'simbolo': _code(alvo), 'erro': str(e)[:120]}
+        except Exception as e:
+            out['err'] = str(e)[:200]
+        try:
+            c.fecha()
+        except Exception:
+            pass
+        r = jsonify(out)
+        r.headers['Cache-Control'] = 'no-store'
+        return r
+
     log('%s registrada' % VERSAO)
     return nv
