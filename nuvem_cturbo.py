@@ -82,7 +82,7 @@ def _extrato(conta, tipo, cid, sym, stake, pl, tp):
 
 
 def sess_nova():
-    return {'pl': 0.0, 'rds': 0, 'n': 0, 'w': 0, 'l': 0, 'pico': 0.0, 'piso': None, 'ini': int(time.time())}
+    return {'pl': 0.0, 'rds': 0, 'n': 0, 'w': 0, 'l': 0, 'seg': 0, 'pico': 0.0, 'piso': None, 'ini': int(time.time())}
 
 
 class NuvemTurbo(object):
@@ -372,6 +372,7 @@ class NuvemTurbo(object):
             _extrato(conta, u.get('tipo'), x['cid'], x.get('mk') or R.get('mk'), x['st'], pl, 'MULT %dx' % int(R.get('mult') or 0))
         ss['rds'] = int(ss.get('rds') or 0) + 1
         ss['pl'] = r2(float(ss['pl']) + res)
+        ss['seg'] = (int(ss.get('seg') or 0) + 1) if res < 0 else 0
         if u.get('auto_mk') and (res < 0 or R.get('caiu')):
             ss['mkoff'] = (int(ss.get('mkoff') or 0) + 1) % len(self._ordem_mercados(u))
         aviso = None
@@ -403,6 +404,9 @@ class NuvemTurbo(object):
             return self.para(conta, '⛔ STOP DA SESSÃO: %s (limite %s)' % (fs(pl), f2(u['stop'])))
         if ss.get('piso') is not None and pl <= float(ss['piso']) + 1e-9:
             return self.para(conta, '🎯 META (trava de degrau): o lucro voltou até o valor guardado. Sessão: %s' % fs(pl))
+        fr = int(u.get('freio') or 0)
+        if fr > 0 and int(ss.get('seg') or 0) >= fr:
+            return self.para(conta, '🛑 FREIO: %d rodadas perdidas seguidas. Parei para proteger a banca. Sessão: %s' % (fr, fs(pl)))
 
 
 def register_nuvem_cturbo(app):
@@ -484,7 +488,7 @@ def register_nuvem_cturbo(app):
             return jsonify({'ok': False, 'erro': 'o stop precisa ser maior que o total de uma rodada (%s)' % f2(total)}), 400
         u.update({'conta': conta, 'tok': str(d['token']).strip(), 'tipo': info['tipo'], 'moeda': info['moeda'], 'parado': '', 't_lig': int(time.time()), 't_parou': None,
                   'mk': mk, 'pool': pool, 'auto_mk': auto_mk, 'mult': mult, 'ne': ne, 'ents': ents, 'meta': r2(num(cf.get('meta'), 10, 0, 1000000)), 'stop': stop, 'deg': r2(num(cf.get('deg'), 0, 0, 1000000)),
-                  'esp': num(cf.get('esp'), 3, 3, 60), 'sess': sess_nova(), 'rod': None, 'prox': time.time() + 2, 'fase': 'Ligado · primeira rodada em instantes', 'v': VERSAO})
+                  'esp': num(cf.get('esp'), 3, 3, 60), 'freio': int(num(cf.get('freio'), 0, 0, 20)), 'sess': sess_nova(), 'rod': None, 'prox': time.time() + 2, 'fase': 'Ligado · primeira rodada em instantes', 'v': VERSAO})
         nv.salva(conta, u)
         nv.liga(conta, True)
         L = nv.lista()
@@ -495,7 +499,7 @@ def register_nuvem_cturbo(app):
         nv.garante()
         nv.op_log(conta, {'t': int(time.time()), 'aviso': '⚡ CRIPTO TURBO LIGADO NA NUVEM · conta %s · %s · mult %dx · %d entrada(s): %s · meta %s · stop %s%s' % (
             info['tipo'].upper(), NOME.get(mk, mk), mult, ne, ' + '.join('%s→%s%s' % (f2(e['st']), fx(e['sx']) if e['on'] else 'mão', (' gale ×%s' % ('%g' % e['gm']).replace('.', ',')) if e['gm'] else '') for e in ents[:ne]),
-            f2(u['meta']), f2(stop), ' · degrau %s' % f2(u['deg']) if u['deg'] else '')})
+            f2(u['meta']), f2(stop), (' · degrau %s' % f2(u['deg']) if u['deg'] else '') + (' · freio %d perdas' % u['freio'] if u.get('freio') else ''))})
         return jsonify({'ok': True, 'cfg': publico(u)})
 
     @app.route('/api/nuvem-cturbo/desligar', methods=['POST'])
