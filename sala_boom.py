@@ -188,6 +188,8 @@ class SalaBoom(object):
 
         synth.sort(key=score, reverse=True)
         bons = [x for x in synth if score(x) > 0]   # só Boom/Crash; sem fallback
+        # guarda o catálogo de sintéticos disponível (pra diagnóstico quando não houver Boom/Crash)
+        self._synth_disp = [x.get('display_name') or self._code(x) for x in synth][:20]
         mk = [(self._code(x), x.get('display_name') or self._code(x)) for x in bons[:4]]
         if mk:
             self._mk_cache = mk
@@ -254,8 +256,10 @@ class SalaBoom(object):
                                        'motivo': 'Conectei, mas falhei ao listar os mercados: %s' % str(e)[:120], 'avaliado': True}, ex=CICLO * 3)
             return
         if not mercados:
+            disp = getattr(self, '_synth_disp', []) or []
+            extra = (' Sintéticos abertos na Trust agora: ' + ', '.join(disp) + '.') if disp else ''
             self.kv.jset(P + 'atual', {'t': int(time.time()), 'dir': 'WAIT', 'conf': 0, 'publicado': False,
-                                       'motivo': 'Não encontrei índices Boom/Crash abertos na Trust agora.', 'avaliado': True}, ex=CICLO * 3)
+                                       'motivo': 'Não encontrei índices Boom/Crash na Trust.' + extra, 'avaliado': True}, ex=CICLO * 3)
             return
         nome_map = dict(mercados)
         series, precoAgora, erro = {}, {}, None

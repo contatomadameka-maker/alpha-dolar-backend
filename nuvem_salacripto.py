@@ -259,8 +259,12 @@ class NuvemSalaCripto(object):
         if err:
             m = str((err or {}).get('message') or 'recusada')
             self.op_log(conta, {'t': int(time.time()), 'aviso': '⚠ A Trust não aceitou a entrada em %s (%s): %s' % (NOME.get(mkt, mkt), f2(val), m[:140])})
-            if 'insufficient' in m.lower() or 'balance' in m.lower() or 'saldo' in m.lower():
+            ml = m.lower()
+            if 'insufficient' in ml or 'balance' in ml or 'saldo' in ml:
                 self.para(conta, '⛔ Saldo insuficiente.')
+            elif any(k in ml for k in ('limite', 'limit', 'rate', 'chamadas', 'too many')):
+                u2 = self.cfg(conta); u2['ult_sig'] = None; self.salva(conta, u2)   # não consome o sinal
+                time.sleep(6)   # respira no rate limit da Trust
             return
         b = r.get('buy') or {}
         rd = int(ss.get('rds') or 0) + 1
@@ -293,11 +297,11 @@ class NuvemSalaCripto(object):
         except PermissionError:
             raise
         except Exception:
-            time.sleep(0.4)
+            time.sleep(1.2)
             return
         p = m.get('proposal_open_contract') or {}
         if not p:
-            time.sleep(0.4)
+            time.sleep(1.2)
             return
         bp = float(p.get('buy_price') or R['st']) or R['st']
         aberto_ainda = not (p.get('is_sold') or p.get('status') in ('won', 'lost', 'sold'))
@@ -330,7 +334,7 @@ class NuvemSalaCripto(object):
         u['rod'] = R
         self.salva(conta, u)
         self.snap(conta, R)
-        time.sleep(0.5)
+        time.sleep(2.5)
 
     def fecha(self, conta, u, R):
         ss = u.get('sess') or sess_nova()
