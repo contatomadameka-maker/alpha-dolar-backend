@@ -15,7 +15,7 @@ P = 'sala_digitos:'
 K_LIDER = P + 'lider'
 MODELO = os.environ.get('SALA_DIGITOS_MODELO', 'claude-haiku-4-5-20251001')
 CICLO = int(os.environ.get('SALA_DIGITOS_CICLO', '45'))
-CONF_MIN = int(os.environ.get('SALA_DIGITOS_CONFMIN', '55'))
+CONF_MIN = int(os.environ.get('SALA_DIGITOS_CONFMIN', '45'))
 
 try:
     from nuvem_digitos import KV, log as _log

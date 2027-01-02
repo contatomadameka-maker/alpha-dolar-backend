@@ -350,7 +350,7 @@ class NuvemSalaOuro(object):
         u['rod'] = R
         self.salva(conta, u)
         self.snap(conta, R)
-        time.sleep(2.5)
+        time.sleep(4.0)
 
     def fecha(self, conta, u, R):
         ss = u.get('sess') or sess_nova()
@@ -385,6 +385,14 @@ class NuvemSalaOuro(object):
         if not self.ligado(conta):
             return
         pl = float(ss['pl'])
+        deg = float(u.get('deg') or 0)
+        if deg > 0:
+            ss['pico'] = max(float(ss.get('pico') or 0), pl)
+            ss['piso'] = max(float(ss.get('piso') or 0), (int(float(ss['pico']) / deg)) * deg)
+            u['sess'] = ss
+            self.salva(conta, u)
+            if float(ss['piso']) > 0 and pl <= float(ss['piso']) - 1e-9:
+                return self.para(conta, '🔒 DEGRAU: a sessão recuou abaixo do nível travado (%s). Parei pra proteger. Sessão: %s' % (f2(ss['piso']), fs(pl)))
         if float(u.get('meta') or 0) > 0 and pl >= float(u['meta']) - 1e-9:
             return self.para(conta, '🎯 META BATIDA: %s' % fs(pl))
         if float(u.get('stop') or 0) > 0 and -pl >= float(u['stop']) - 1e-9:
@@ -448,7 +456,7 @@ def register_nuvem_salaouro(app):
                   'meta': r2(num(cf.get('meta'), 0, 0, 1000000)), 'freio': int(num(cf.get('freio'), 3, 0, 20)),
                   'mult': int(num(cf.get('mult'), 100, 10, 1000)), 'tmax': int(num(cf.get('tmax'), 180, 30, 1800)),
                   'gale': bool(cf.get('gale')), 'gale_max': int(num(cf.get('gale_max'), 2, 0, 12)), 'gale_teto': float(num(cf.get('gale_teto'), 25, 2, 200)),
-                  'sess': sess_nova(), 'rod': None, 'sala': {}, 'ult_sig': None,
+                  'deg': r2(num(cf.get('deg'), 0, 0, 1000000)), 'sess': sess_nova(), 'rod': None, 'sala': {}, 'ult_sig': None,
                   'fase': 'Ligado · seguindo a Sala Ouro & Índices IA', 'v': VERSAO})
         nv.salva(conta, u)
         nv.liga(conta, True)
