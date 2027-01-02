@@ -142,6 +142,8 @@ class SalaBull(object):
             self._start_loop()
 
     def lider(self):
+        if not os.environ.get('SALA_TRUST_TOKEN', '').strip():
+            return False
         v = self.kv.get(K_LIDER)
         if v == self.eu:
             self.kv.set(K_LIDER, self.eu, ex=CICLO + 15)
