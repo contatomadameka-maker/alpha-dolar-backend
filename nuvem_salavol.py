@@ -449,7 +449,7 @@ def register_nuvem_salavol(app):
                   'mult': int(num(cf.get('mult'), 100, 10, 1000)), 'tmax': int(num(cf.get('tmax'), 180, 30, 1800)),
                   'gale': bool(cf.get('gale')), 'gale_max': int(num(cf.get('gale_max'), 2, 0, 12)), 'gale_teto': float(num(cf.get('gale_teto'), 25, 2, 200)),
                   'sess': sess_nova(), 'rod': None, 'sala': {}, 'ult_sig': None,
-                  'fase': 'Ligado · seguindo a Sala Volatilidade IA', 'v': VERSAO})
+                  'fase': 'Ligado · seguindo a Sala Sintéticos IA', 'v': VERSAO})
         nv.salva(conta, u)
         nv.liga(conta, True)
         L = nv.lista()
@@ -457,7 +457,7 @@ def register_nuvem_salavol(app):
             L.append(conta)
             nv.kv.jset(K_LISTA, L)
         nv.garante()
-        nv.op_log(conta, {'t': int(time.time()), 'aviso': '📡 ROBÔ DA SALA LIGADO · %s · segue os sinais da Sala Volatilidade IA · entrada %s · alvo %s' % (
+        nv.op_log(conta, {'t': int(time.time()), 'aviso': '📡 ROBÔ DA SALA LIGADO · %s · segue os sinais da Sala Sintéticos IA · entrada %s · alvo %s' % (
             info['tipo'].upper(), f2(val), fx(r2(num(cf.get('alvo'), 2.0, 1.1, 100))))})
         return jsonify({'ok': True, 'cfg': publico(u)})
 

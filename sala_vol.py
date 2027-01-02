@@ -16,8 +16,8 @@ VERSAO = 'SALA-VOL-IA-V2'
 P = 'sala_vol:'
 K_LIDER = P + 'lider'
 MODELO = os.environ.get('SALA_VOL_MODELO', 'claude-haiku-4-5-20251001')
-CICLO = int(os.environ.get('SALA_VOL_CICLO', '90'))
-CONF_MIN = int(os.environ.get('SALA_VOL_CONFMIN', '62'))
+CICLO = int(os.environ.get('SALA_VOL_CICLO', '45'))
+CONF_MIN = int(os.environ.get('SALA_VOL_CONFMIN', '57'))
 ATIVOS = [('R_100', 'Volatilidade 100'), ('R_75', 'Volatilidade 75'), ('R_25', 'Volatilidade 25')]
 NOME = dict(ATIVOS)
 
@@ -179,18 +179,13 @@ class SalaVol(object):
             return self._mk_cache
         asr = c.req({'active_symbols': 'full'}, 14)
         syms = asr.get('active_symbols') or []
-        synth = [x for x in syms if x.get('market') == 'synthetic_index' and x.get('exchange_is_open') and self._code(x)]
-
-        def score(x):
-            d = (x.get('display_name') or '').lower()
-            sub = (x.get('submarket') or '').lower()
-            vol = ('volatil' in d) or ('random_index' in sub) or d.startswith('volatility')
-            ruim = any(k in d for k in ('boom', 'crash', 'jump', 'step', 'daily')) or any(k in sub for k in ('crash', 'boom', 'jump', 'step'))
-            return (2 if vol else 0) - (3 if ruim else 0)
-
-        synth.sort(key=score, reverse=True)
-        bons = [x for x in synth if score(x) > 0] or synth
-        mk = [(self._code(x), x.get('display_name') or self._code(x)) for x in bons[:3]]
+        # exclui os de spike (SPIKE/BOOM/CRASH) — esses são da Sala Boom/Crash
+        SPIKE = ('spike', 'boom', 'crash', 'salto', 'queda', 'jump', 'pico', 'pulo')
+        def eh_spike(x):
+            d = (x.get('display_name') or '').lower() + ' ' + (self._code(x) or '').lower() + ' ' + (x.get('submarket') or '').lower()
+            return any(k in d for k in SPIKE)
+        synth = [x for x in syms if x.get('market') == 'synthetic_index' and x.get('exchange_is_open') and self._code(x) and not eh_spike(x)]
+        mk = [(self._code(x), x.get('display_name') or self._code(x)) for x in synth[:5]]
         if mk:
             self._mk_cache = mk
             log('indices da sala descobertos:', mk)
@@ -324,7 +319,7 @@ class SalaVol(object):
         self.kv.jset(P + 'atual', sig, ex=CICLO * 3)
         if sig['publicado']:
             seta = '🟢 COMPRA' if direc == 'UP' else '🔴 VENDA'
-            _telegram('🧠 <b>SINAL ALPHA VOLATILIDADE IA</b>\n%s em <b>%s</b> · confiança %d%%\n%s\n\n⚠️ Mercado é incerto — leitura com contexto, sem garantia de lucro.\n🌐 alphadolar.online/sala-vol.html' % (seta, nome, conf, motivo))
+            _telegram('🧠 <b>SINAL ALPHA SINTÉTICOS IA</b>\n%s em <b>%s</b> · confiança %d%%\n%s\n\n⚠️ Mercado é incerto — leitura com contexto, sem garantia de lucro.\n🌐 alphadolar.online/sala-vol.html' % (seta, nome, conf, motivo))
             log('sinal', cod, direc, conf)
 
 
