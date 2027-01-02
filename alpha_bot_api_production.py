@@ -4623,6 +4623,16 @@ try:
         from sala_cripto import register_sala_cripto
         register_sala_cripto(app)
         try:
+            from nuvem_salabull import register_nuvem_salabull
+            register_nuvem_salabull(app)
+        except Exception as _e:
+            print('[RoboBull]', _e)
+        try:
+            from sala_bull import register_sala_bull
+            register_sala_bull(app)
+        except Exception as _e:
+            print('[SalaBull]', _e)
+        try:
             from nuvem_saladigitos import register_nuvem_saladigitos
             register_nuvem_saladigitos(app)
         except Exception as _e:
