@@ -356,8 +356,8 @@ def register_sala_digitos(app, get_redis=None, **kwargs):
     sd = SalaDigitos()
     sd.garante()
 
-    @app.route('/api/sala-digitos/estado', methods=['GET', 'POST'])
-    def _sala_digitos_estado():
+    @app.route('/api/sala-tdigitos/estado', methods=['GET', 'POST'])
+    def _sala_tdigitos_estado():
         sd.garante()
         r = jsonify(dict(sd.estado(), ok=True))
         r.headers['Cache-Control'] = 'no-store'
