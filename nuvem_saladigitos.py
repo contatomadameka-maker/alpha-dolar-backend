@@ -387,7 +387,13 @@ def _nivel_plano(tok):
     return 99
 
 
-def register_nuvem_saladigitos(app):
+_REG_RDIG = {'done': False}
+
+
+def register_nuvem_saladigitos(app, get_redis=None, **kwargs):
+    if _REG_RDIG['done']:
+        return
+    _REG_RDIG['done'] = True
     from flask import request, jsonify
     import hashlib
     nv = NuvemSalaDigitos()

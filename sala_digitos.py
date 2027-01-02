@@ -343,7 +343,13 @@ class SalaDigitos(object):
             log('sinal', cod, tipo, barreira, conf)
 
 
-def register_sala_digitos(app):
+_REG_DIG = {'done': False}
+
+
+def register_sala_digitos(app, get_redis=None, **kwargs):
+    if _REG_DIG['done']:
+        return
+    _REG_DIG['done'] = True
     from flask import request, jsonify
     sd = SalaDigitos()
     sd.garante()
