@@ -178,18 +178,20 @@ class SalaBoom(object):
             return self._mk_cache
         asr = c.req({'active_symbols': 'full'}, 14)
         syms = asr.get('active_symbols') or []
-        synth = [x for x in syms if x.get('market') == 'synthetic_index' and x.get('exchange_is_open') and self._code(x)]
+        todos_synth = [x for x in syms if x.get('market') == 'synthetic_index' and self._code(x)]
+        # catálogo completo (aberto/fechado) pra diagnóstico
+        self._synth_disp = [((x.get('display_name') or self._code(x)) + ('' if x.get('exchange_is_open') else ' (fechado)')) for x in todos_synth][:30]
+        synth = [x for x in todos_synth if x.get('exchange_is_open')]
 
+        CHAVES = ('boom', 'crash', 'salto', 'queda', 'jump', 'spike', 'pico', 'pulo', 'baccarat')
         def score(x):
             d = (x.get('display_name') or '').lower()
             sub = (x.get('submarket') or '').lower()
-            bc = ('boom' in d) or ('crash' in d) or ('boom' in sub) or ('crash' in sub)
+            bc = any(k in d for k in CHAVES) or any(k in sub for k in CHAVES)
             return 2 if bc else -3
 
         synth.sort(key=score, reverse=True)
-        bons = [x for x in synth if score(x) > 0]   # só Boom/Crash; sem fallback
-        # guarda o catálogo de sintéticos disponível (pra diagnóstico quando não houver Boom/Crash)
-        self._synth_disp = [x.get('display_name') or self._code(x) for x in synth][:20]
+        bons = [x for x in synth if score(x) > 0]   # produtos de spike (boom/crash/salto/…)
         mk = [(self._code(x), x.get('display_name') or self._code(x)) for x in bons[:4]]
         if mk:
             self._mk_cache = mk
